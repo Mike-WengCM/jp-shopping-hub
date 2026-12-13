@@ -1,0 +1,155 @@
+# 日本購物清單 × Outlet 價格追蹤（GitHub Pages + Supabase）
+
+整合「**旅伴共用日本購物清單**」與「**Michael Kors / Coach Outlet 日本官網價格追蹤**」的全免費跨裝置 Web App（支援 PC 與手機 PWA）。
+
+- **全站免費資源**：GitHub Public Repo + GitHub Pages + Supabase Free Tier + GitHub Actions（免綁信用卡、避開 Neon / Render / Vercel）。
+- **旅伴零門檻操作**：只打名稱、只貼網址、手機拍照選圖、或電腦直接 `Ctrl + V` 貼上截圖都能立刻儲存；逛街時可點擊商品縮圖全螢幕放大給店員看。
+- **Outlet 自動連動**：爬蟲每日同步商品與圖片到前端商品牆，看到降價商品一鍵加入購物清單。
+- **短期旅遊可備份歸檔**：內建一鍵匯出完整 **ZIP 備份（含清單 JSON 與全部上傳圖片）** 與 **CSV**，回國後可放心停用排程或刪除 Supabase 專案釋出免費額度，下次出國 5 分鐘復活。
+
+---
+
+## 目錄結構
+
+```text
+├── .github/workflows/
+│   ├── deploy_pages.yml        # 自動部署 web/ 至 GitHub Pages
+│   └── daily_scrape_mk.yml     # 每日 09:00 執行 MK 爬蟲並同步至 Supabase（兼保活）
+├── supabase/
+│   ├── schema.sql              # 一鍵建表、RLS 權限與私有圖床 SQL
+│   └── functions/
+│       └── fetch-url-meta/     # Edge Function：貼網址自動抓取商品標題與封面圖
+├── web/                        # 零建置靜態前端（PWA + ES Modules）
+└── scraper/                    # Outlet 爬蟲（MK Shopify API + Coach Playwright）
+```
+
+---
+
+## 一、Supabase 新手建置教學（約 5～10 分鐘）
+
+### 步驟 1：建立 Supabase 專案
+1. 前往 [Supabase](https://supabase.com/)，使用 GitHub 帳號登入（完全免費、不需信用卡）。
+2. 點擊 **New project**：
+   - **Name**：例如 `jp-shopping-hub`
+   - **Database Password**：設定一組強密碼並記下來（僅備用）。
+   - **Region**：選擇離台灣／日本最近的節點，例如 `Northeast Asia (Tokyo)` 或 `Southeast Asia (Singapore)`。
+3. 等待約 1～2 分鐘專案初始化完成。
+
+### 步驟 2：執行資料庫初始化腳本（`schema.sql`）
+1. 在 Supabase 左側選單點 **SQL Editor** → **New query**。
+2. 打開本專案的 `supabase/schema.sql`，**全選複製並貼上**到 SQL Editor。
+3. 點擊右下角 **Run**，看到 `Success` 即完成建表（`jp_shopping_items`、`jp_outlet_products`、`jp_outlet_price_changes`、`jp_app_settings`）、RLS 全站鎖定權限與私有圖床 `jp-shopping-images`。
+
+### 步驟 3：關閉公開註冊並建立你與旅伴的帳號
+為了確保只有你與旅伴能看和改清單，不開放陌生人註冊：
+1. 左側選單點 **Authentication** → **Sign In / Providers**（或 **Providers** → **Email**）。
+2. 將 **Allow new users to sign up** 關掉（或於 **Authentication → Settings** 關閉新用戶註冊），並點 **Save**。
+3. 左側選單點 **Authentication** → **Users** → **Add user** → **Create new user**：
+   - 分別為自己與旅伴建立帳號（填入 Email 與密碼，並勾選 **Auto Confirm User**，這樣不用收驗證信即可直接登入）。
+
+### 步驟 4：取得 3 個連線金鑰
+前往左側選單 **Project Settings（齒輪）** → **API**（或 **Data API / API Keys**）：
+1. **Project URL**（格式如 `https://xxxxxxxx.supabase.co`）→ 對應 `SUPABASE_URL`
+2. **anon / public key**（或 Publishable Key）→ 對應 `SUPABASE_ANON_KEY`
+3. **service_role key**（或 Secret Key）→ 對應 `SUPABASE_SERVICE_ROLE_KEY`（**機密！絕對不可貼進前端或公開程式**）
+
+### 步驟 5：部署 `fetch-url-meta` Edge Function（貼網址自動抓圖功能）
+> 若暫時略過此步驟，網頁仍可正常貼網址、傳圖片與使用所有功能，只是貼網址時不會自動預填標題與圖片。
+
+最簡單的方式是直接在 **Supabase Dashboard** 部署（免裝額外 CLI）：
+1. 左側選單點 **Edge Functions** → **Deploy a new function** → 選擇 **Via Editor**。
+2. Function 名稱務必填寫：**`fetch-url-meta`**。
+3. 打開本專案 `supabase/functions/fetch-url-meta/index.ts`，全選貼入編輯器中。
+4. 確認右側設定中 **Enforce JWT Verification** 保持開啟（或預設即可，程式內也有雙重驗證登入狀態），點擊 **Deploy function** 即完成！
+
+*(進階補充：若習慣用 CLI，也可執行 `supabase functions deploy fetch-url-meta`)*
+
+---
+
+## 二、GitHub Public Repo 與 GitHub Pages 設定
+
+### 步驟 1：推送至 GitHub Public 倉庫
+```bash
+git init
+git add .
+git commit -m "feat: initial jp shopping list and outlet tracker"
+git branch -M main
+git remote add origin https://github.com/<你的帳號>/<你的倉庫名稱>.git
+git push -u origin main
+```
+> 提醒：`.gitignore` 已排除 `.env`、`scraper/service_account.json` 與 `web/config.local.js`，推送前請確認沒有誤放任何金鑰檔案。
+
+### 步驟 2：設定 GitHub Repository Secrets
+前往 GitHub 倉庫的 **Settings → Secrets and variables → Actions → New repository secret**，新增以下項目：
+
+| Secret 名稱 | 必填 | 說明 |
+| :--- | :---: | :--- |
+| `SUPABASE_URL` | 必填 | Supabase Project URL |
+| `SUPABASE_ANON_KEY` | 必填 | Supabase anon / publishable key（給前端用） |
+| `SUPABASE_SERVICE_ROLE_KEY` | 必填 | Supabase service_role key（僅給 MK 爬蟲寫入資料庫用） |
+| `TELEGRAM_BOT_TOKEN` | 選填 | 保留原爬蟲 Telegram 日報用 |
+| `TELEGRAM_CHAT_ID` | 選填 | 保留原爬蟲 Telegram 日報用 |
+| `DISCORD_WEBHOOK_URL` | 選填 | 保留原爬蟲 Discord 日報用 |
+| `GOOGLE_SHEET_ID` | 選填 | 保留原爬蟲 Google 試算表用 |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | 選填 | Google 服務帳戶 JSON 內容 |
+
+### 步驟 3：啟用 GitHub Pages
+1. 前往 GitHub 倉庫 **Settings → Pages**。
+2. **Build and deployment → Source** 選擇 **GitHub Actions**。
+3. 前往 **Actions** 頁籤，點擊 **Deploy Web App to GitHub Pages** → **Run workflow** 手動觸發一次部署。
+4. 完成後會顯示網站網址（`https://<你的帳號>.github.io/<你的倉庫名稱>/`），把這個網址與帳號密碼傳給旅伴就能馬上使用！
+
+---
+
+## 三、本機測試與 Coach 爬蟲排程
+
+### 1. 本機預覽前端網頁（免裝 Node.js）
+```powershell
+python -m http.server 8000 --directory web
+```
+打開瀏覽器前往 `http://localhost:8000`，展開登入畫面下方的「連線設定」，填入 `SUPABASE_URL` 與 `SUPABASE_ANON_KEY` 即可直接測試。
+
+### 2. 本機執行 Outlet 爬蟲（Coach / MK）
+```powershell
+cd scraper
+pip install -r requirements.txt
+playwright install chromium
+```
+複製 `scraper/.env.example` 為 `scraper/.env`，填入 `SUPABASE_URL` 與 `SUPABASE_SERVICE_ROLE_KEY`（以及選填的 Sheets / Telegram / Discord），即可執行：
+```powershell
+python main.py --brand coach --once
+```
+Windows 工作排程器每日自動執行的設定方式與原版相同，只需將「開始位置」設為本專案的 `scraper` 資料夾。
+
+### 3. 執行爬蟲單元測試
+```powershell
+python -m unittest discover -s scraper/tests -t scraper -v
+```
+
+---
+
+## 四、旅伴超簡單操作指南（可複製給旅伴看）
+
+1. **加到手機主畫面**：用手機瀏覽器（iPhone 用 Safari、Android 用 Chrome）打開網址 → 點「分享／選單」→「加入主畫面」，之後就像 App 一樣直接點開。
+2. **登入一次即可**：輸入分配好的 Email 與密碼，手機會自動記住登入狀態。
+3. **隨手新增要買的東西（3 種方式任選 1 種就行）**：
+   - **貼圖 / 拍照**：看到圖片點「選擇圖片 / 手機拍照」，或在電腦複製圖片直接按 `Ctrl + V`。
+   - **貼網址**：在商品網址欄貼上連結，系統會盡量幫你自動抓品名與封面圖。
+   - **只打名字**：直接輸入名稱（例如 `合利他命 270錠`），點一下分類按鈕再按「＋ 加入清單」就完成。
+4. **在日本店裡找貨**：點一下清單上的商品小圖，會全螢幕放大圖片，直接拿手機給店員看即可。
+5. **買完打勾**：買到後點「標記已買」，商品會自動移到下方「已購買」區，並計算總花費台幣。
+
+---
+
+## 五、回國歸檔、釋出免費資源與下次復活 SOP
+
+### 回國後（整理並釋出 Supabase 名額）
+1. 打開網站進入 **「設定與備份」** 分頁，點擊 **「一鍵匯出完整備份（ZIP 含圖片）」**，將 `.zip` 檔妥善存到電腦或 Google Drive（可順便按「匯出試算表格式 CSV」留存花費紀錄）。
+2. 到 GitHub 倉庫 **Actions** → 點 **Daily Outlet Price Scraper (Michael Kors)** → 右上角 `...` → **Disable workflow**（並關閉本機 Windows 工作排程器的 Coach 任務）。
+3. 若想將 Supabase 免費活躍專案名額讓給其他專案使用：到 Supabase Dashboard → **Project Settings → General → Delete project** 刪除專案（資料與圖片都已在你的 ZIP 備份裡）。
+
+### 下次出國前（5 分鐘復活）
+1. 在 Supabase 建新專案 → 到 SQL Editor 執行 `supabase/schema.sql` → 關閉公開註冊並建帳號 →（選用）部署 `fetch-url-meta`。
+2. 到 GitHub 倉庫 **Settings → Secrets** 更新 `SUPABASE_URL`、`SUPABASE_ANON_KEY`、`SUPABASE_SERVICE_ROLE_KEY`。
+3. 在 GitHub Actions 重新執行一次 **Deploy Web App to GitHub Pages**，並 **Enable** MK 爬蟲排程。
+4. 登入網站進入 **「設定與備份」** → 上傳上次的 `.zip` 備份檔（可輸入新的旅程名稱如 `2027 東京行`），所有常買清單與圖片立刻回來！

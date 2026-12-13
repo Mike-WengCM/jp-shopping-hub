@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# Secrets & local runtime configs
+.env
+scraper/.env
+scraper/service_account.json
+web/config.local.js
+
+# Local scraper outputs & Coach local state
+scraper/*.csv
+scraper/price_history_coach.json
+scraper/discovered_urls_coach.json
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
