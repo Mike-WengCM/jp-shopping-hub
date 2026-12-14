@@ -4,7 +4,8 @@
 
 - **全站免費資源**：GitHub Public Repo + GitHub Pages + Supabase Free Tier + GitHub Actions（免綁信用卡、避開 Neon / Render / Vercel）。
 - **旅伴零門檻操作**：只打名稱、只貼網址、手機拍照選圖、或電腦直接 `Ctrl + V` 貼上截圖都能立刻儲存；逛街時可點擊商品縮圖全螢幕放大給店員看。
-- **Outlet 自動連動**：爬蟲每日同步商品與圖片到前端商品牆，看到降價商品一鍵加入購物清單。
+- **深色／淺色模式與即時同步**：自動偵測系統外觀並支援手動切換記憶，頂部內建「重新整理」鈕可隨時拉取旅伴或爬蟲的最新資料。
+- **Outlet 自動連動與智慧分類**：爬蟲同步 MK／Coach 商品與圖片到前端商品牆（針對小皮件與包款原圖比例最佳化顯示），支援 **品牌＋9 大品項分類篩選**（後背包、斜背包／胸包、托特包、皮夾／零錢包等）、**中文關鍵字搜尋日文品名**（相容注音輸入法），看到降價商品一鍵加入購物清單。
 - **短期旅遊可備份歸檔**：內建一鍵匯出完整 **ZIP 備份（含清單 JSON 與全部上傳圖片）** 與 **CSV**，回國後可放心停用排程或刪除 Supabase 專案釋出免費額度，下次出國 5 分鐘復活。
 
 ---
@@ -38,7 +39,7 @@
 ### 步驟 2：執行資料庫初始化腳本（`schema.sql`）
 1. 在 Supabase 左側選單點 **SQL Editor** → **New query**。
 2. 打開本專案的 `supabase/schema.sql`，**全選複製並貼上**到 SQL Editor。
-3. 點擊右下角 **Run**，看到 `Success` 即完成建表（`jp_shopping_items`、`jp_outlet_products`、`jp_outlet_price_changes`、`jp_app_settings`）、RLS 全站鎖定權限與私有圖床 `jp-shopping-images`。
+3. 點擊右下角 **Run**，看到 `Success` 即完成建表（`jp_shopping_items`、`jp_outlet_products`、`jp_outlet_price_changes`、`jp_app_settings`）、RLS 全站鎖定權限、角色 `GRANT` 授權（相容新版 `sb_publishable_` / `sb_secret_` 金鑰）與私有圖床 `jp-shopping-images`。
 
 ### 步驟 3：關閉公開註冊並建立你與旅伴的帳號
 為了確保只有你與旅伴能看和改清單，不開放陌生人註冊：
@@ -115,15 +116,27 @@ cd scraper
 pip install -r requirements.txt
 playwright install chromium
 ```
-複製 `scraper/.env.example` 為 `scraper/.env`，填入 `SUPABASE_URL` 與 `SUPABASE_SERVICE_ROLE_KEY`（以及選填的 Sheets / Telegram / Discord），即可執行：
+複製 `scraper/.env.example` 為 `scraper/.env`，填入 `SUPABASE_URL` 與 `SUPABASE_SERVICE_ROLE_KEY`（若要同步 Google 試算表，另將 `service_account.json` 放進 `scraper/`；其餘 Telegram / Discord 皆為選填），即可執行：
 ```powershell
+# 只跑 Coach（本機建議）
 python main.py --brand coach --once
+
+# 只跑 Michael Kors（支援全自動 Shopify API 抓取）
+python main.py --brand mk --once
+
+# 同時跑 Coach + Michael Kors
+python main.py --brand all --once
 ```
-Windows 工作排程器每日自動執行的設定方式與原版相同，只需將「開始位置」設為本專案的 `scraper` 資料夾。
+- **雲端排程（MK）**：GitHub Actions（`daily_scrape_mk.yml`）已設定每天 **台灣時間 09:00（UTC 01:00）** 自動執行一次，也可在 GitHub 倉庫 **Actions** 分頁手動點 **Run workflow** 立即執行。若短時間內手動重跑多次觸發官網 `429` 限流，間隔數分鐘再試即可。
+- **本機排程（Coach）**：Windows 工作排程器每日自動執行的設定方式與原版相同，只需將「開始位置」設為本專案的 `scraper` 資料夾。
 
 ### 3. 執行爬蟲單元測試
 ```powershell
+# 在專案根目錄執行：
 python -m unittest discover -s scraper/tests -t scraper -v
+
+# 若終端機目前位於 scraper/ 資料夾內，改執行：
+python -m unittest discover -s tests -v
 ```
 
 ---
