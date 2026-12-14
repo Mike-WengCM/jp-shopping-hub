@@ -14,6 +14,19 @@
     rel="stylesheet"
   />
   <link rel="stylesheet" href="./css/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("jp_shop_theme");
+        var theme = saved === "dark" || saved === "light"
+          ? saved
+          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.dataset.theme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", theme === "dark" ? "#121417" : "#1e3a5f");
+      } catch (e) {}
+    })();
+  </script>
   <script src="./config.js"></script>
 </head>
 <body>

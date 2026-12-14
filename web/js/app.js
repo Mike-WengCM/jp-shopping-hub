@@ -25,8 +25,25 @@ const DEFAULT_SETTINGS = {
   owners: ["我", "旅伴"],
 };
 
+const THEME_KEY = "jp_shop_theme";
+
+function getInitialTheme() {
+  const saved = localStorage.getItem(THEME_KEY);
+  if (saved === "dark" || saved === "light") return saved;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem(THEME_KEY, theme);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "dark" ? "#121417" : "#1e3a5f");
+}
+
 const state = {
   loading: true,
+  theme: getInitialTheme(),
+  refreshing: false,
   session: null,
   activeTab: "shopping", // shopping | outlet | settings
   settings: { ...DEFAULT_SETTINGS },
@@ -211,7 +228,9 @@ async function loadAllData() {
     await resolveItemImages(state.items);
   }
 
-  if (!outletRes.error) {
+  if (outletRes.error) {
+    showToast(`讀取 Outlet 商品失敗：${outletRes.error.message}`, true);
+  } else {
     state.outletProducts = outletRes.data || [];
   }
   if (!changesRes.error) {
@@ -577,12 +596,17 @@ function renderLoginScreen() {
   const cfg = getRuntimeConfig();
   const needsConfig = !cfg.url || !cfg.anonKey;
 
+  const themeToggleLabel = state.theme === "dark" ? "淺色模式" : "深色模式";
+
   return `
     <div class="auth-shell">
       <div class="surface auth-panel">
         <div class="auth-brand">
-          <img src="./icon.svg" alt="" class="brand-mark" />
-          <span class="brand-wordmark">日本購物清單</span>
+          <div class="auth-brand-left">
+            <img src="./icon.svg" alt="" class="brand-mark" />
+            <span class="brand-wordmark">日本購物清單</span>
+          </div>
+          <button type="button" id="btn-toggle-theme" class="btn btn-ghost" aria-label="切換深淺色模式">${themeToggleLabel}</button>
         </div>
         <h1>旅伴共用清單登入</h1>
         <p class="auth-desc">登入後即可同步查看與編輯日本購物清單，以及 Michael Kors / Coach Outlet 最新價格與圖片。</p>
@@ -1181,6 +1205,8 @@ function renderShell() {
 
         <div class="topbar-actions">
           <span class="user-label" title="${escapeHtml(email)}">${escapeHtml(email)}</span>
+          <button type="button" id="btn-refresh-data" class="btn btn-ghost" ${state.refreshing ? "disabled" : ""}>${state.refreshing ? "同步中..." : "重新整理"}</button>
+          <button type="button" id="btn-toggle-theme" class="btn btn-ghost" aria-label="切換深淺色模式">${state.theme === "dark" ? "淺色" : "深色"}</button>
           <button type="button" id="btn-logout" class="btn btn-ghost">登出</button>
         </div>
       </div>
@@ -1234,6 +1260,24 @@ function bindEvents() {
       state.activeTab = btn.dataset.tab;
       render();
     });
+  });
+
+  document.getElementById("btn-toggle-theme")?.addEventListener("click", () => {
+    state.theme = state.theme === "dark" ? "light" : "dark";
+    applyTheme(state.theme);
+    render();
+  });
+
+  document.getElementById("btn-refresh-data")?.addEventListener("click", async () => {
+    state.refreshing = true;
+    render();
+    try {
+      await loadAllData();
+      showToast("已重新同步最新資料");
+    } finally {
+      state.refreshing = false;
+      render();
+    }
   });
 
   document.getElementById("btn-logout")?.addEventListener("click", async () => {

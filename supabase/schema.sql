@@ -106,6 +106,22 @@ before update on public.jp_app_settings
 for each row execute function public.jp_set_updated_at();
 
 -- ============================================================================
+-- 角色資料表權限（新版本 Supabase 需明確 GRANT 給 authenticated / service_role）
+-- ============================================================================
+
+grant usage on schema public to authenticated, service_role;
+
+grant select, insert, update, delete on public.jp_shopping_items to authenticated, service_role;
+grant select, insert, update, delete on public.jp_app_settings to authenticated, service_role;
+
+grant select on public.jp_outlet_products to authenticated;
+grant all privileges on public.jp_outlet_products to service_role;
+
+grant select on public.jp_outlet_price_changes to authenticated;
+grant all privileges on public.jp_outlet_price_changes to service_role;
+grant usage, select on sequence public.jp_outlet_price_changes_id_seq to authenticated, service_role;
+
+-- ============================================================================
 -- RLS 權限控管（全站鎖定：只有已登入使用者可存取）
 -- ============================================================================
 
