@@ -49,11 +49,22 @@ export function classifyOutletType(prod) {
     return "斜背包 / 胸包";
   }
   if (/トート|tote/.test(name)) return "托特包";
-  if (/ブリーフ|ビジネス|ポートフォリオ|ラップトップ|コミューター|brief/.test(name)) return "公事包 / 電腦包";
-  if (/ダッフル|ウィークエンダー|ボストン|キャリー|トラベル|duffle/.test(name)) return "旅行袋 / 行李";
-  if (/ウォレット|財布|ビルフォールド|マネークリップ|コイン|wallet/.test(name)) return "皮夾 / 零錢包";
-  if (/カード|パスケース|ランヤード|キーケース|キーホルダー|キーリング|名刺|card|key/.test(name)) return "卡夾 / 鑰匙包";
-  if (/ポーチ|クラッチ|ドキュメント|pouch|clutch/.test(name)) return "手拿包 / 收納包";
+  if (/ブリーフ|ビジネス\s*バッグ|ポートフォリオ|ラップトップ|コミューター|brief/.test(name)) {
+    return "公事包 / 電腦包";
+  }
+  if (/ダッフル|ウィークエンダー|ボストン|キャリー\s*オン|キャリー\s*ケース|スーツケース|トラベル\s*(?:バッグ|ダッフル)|duffle/.test(name)) {
+    return "旅行袋 / 行李";
+  }
+  if (/ビジネス\s*カード/.test(name)) return "卡夾 / 鑰匙包";
+  if (/ウォレット|財布|ビルフォールド|ビルフォード|マネー\s*クリップ|コイン|wallet/.test(name)) {
+    return "皮夾 / 零錢包";
+  }
+  if (/カード\s*ケース|カード|パス\s*ケース|ランヤード|キー\s*ケース|キー\s*ホルダー|キー\s*リング|名刺|card|key/.test(name)) {
+    return "卡夾 / 鑰匙包";
+  }
+  if (/ポーチ|クラッチ|ドキュメント|オーガナイザー|pouch|clutch/.test(name)) {
+    return "手拿包 / 收納包";
+  }
   if (cat.includes("slg") || cat.includes("wallet")) return "皮夾 / 零錢包";
   return "其他包款";
 }
