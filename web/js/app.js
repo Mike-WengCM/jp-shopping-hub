@@ -1,250 +1,86 @@
+import { exportBackupZip, exportShoppingCsv, importBackupZip } from "./backup.js";
+import { DEFAULT_CATEGORIES, parseTagInput } from "./constants.js";
+import { compressImageFile, extractClipboardImage } from "./imageUtils.js";
+import {
+  applyLoadedSettings,
+  applyTheme,
+  getAllCategories,
+  getAllOwners,
+  getAllTrips,
+  getFilteredOutletProducts,
+  getFilteredShoppingItems,
+  getItemImageSrc,
+  resetDraft,
+  resetSessionState,
+  revokeDraftPreview,
+  revokeEditPreview,
+  state,
+  syncSettingsDraftFromState,
+} from "./state.js";
 import {
   clearSignedUrlCache,
+  fetchAllPaged,
+  getCachedSignedImageUrl,
   getRuntimeConfig,
   getSignedImageUrl,
+  getSignedImageUrlsBatch,
   getSupabase,
   saveLocalConfig,
   STORAGE_BUCKET,
 } from "./supabaseClient.js";
-import { compressImageFile, extractClipboardImage } from "./imageUtils.js";
-import { exportBackupZip, exportShoppingCsv, importBackupZip } from "./backup.js";
-
-const DEFAULT_CATEGORIES = [
-  "藥妝",
-  "唐吉訶德",
-  "零食超商",
-  "電器",
-  "伴手禮",
-  "Outlet/服飾",
-  "其他",
-];
-
-const OUTLET_TYPES = [
-  "後背包",
-  "斜背包 / 胸包",
-  "托特包",
-  "公事包 / 電腦包",
-  "旅行袋 / 行李",
-  "皮夾 / 零錢包",
-  "卡夾 / 鑰匙包",
-  "手拿包 / 收納包",
-  "其他包款",
-];
-
-const OUTLET_TYPE_ALIASES = {
-  "後背包": "後背包 背包 雙肩包 backpack",
-  "斜背包 / 胸包": "斜背包 側背包 肩背包 胸包 腰包 郵差包 相機包 crossbody sling shoulder",
-  "托特包": "托特包 手提包 tote",
-  "公事包 / 電腦包": "公事包 電腦包 商務包 筆電包 brief",
-  "旅行袋 / 行李": "旅行袋 行李袋 行李箱 登機箱 波士頓包 duffle",
-  "皮夾 / 零錢包": "皮夾 錢包 短夾 長夾 中夾 零錢包 wallet",
-  "卡夾 / 鑰匙包": "卡夾 卡片夾 名片夾 證件套 鑰匙包 鑰匙圈 card key",
-  "手拿包 / 收納包": "手拿包 收納包 化妝包 pouch clutch",
-  "其他包款": "包包 手提包 其他包款 bag",
-};
-
-function classifyOutletType(prod) {
-  const name = String(prod?.name || "").toLowerCase();
-  const cat = String(prod?.category || "").toLowerCase();
-  if (/バックパック|リュック|backpack/.test(name)) return "後背包";
-  if (/クロスボディ|ショルダー|メッセンジャー|スリング|ボディバッグ|ウエスト|ベルト\s*バッグ|ヒップバッグ|フライト|カメラバッグ|リポーター|サドル|クレセント|ホーボー|パック|crossbody|sling|shoulder/.test(name)) {
-    return "斜背包 / 胸包";
-  }
-  if (/トート|tote/.test(name)) return "托特包";
-  if (/ブリーフ|ビジネス|ポートフォリオ|ラップトップ|コミューター|brief/.test(name)) return "公事包 / 電腦包";
-  if (/ダッフル|ウィークエンダー|ボストン|キャリー|トラベル|duffle/.test(name)) return "旅行袋 / 行李";
-  if (/ウォレット|財布|ビルフォールド|マネークリップ|コイン|wallet/.test(name)) return "皮夾 / 零錢包";
-  if (/カード|パスケース|ランヤード|キーケース|キーホルダー|キーリング|名刺|card|key/.test(name)) return "卡夾 / 鑰匙包";
-  if (/ポーチ|クラッチ|ドキュメント|pouch|clutch/.test(name)) return "手拿包 / 收納包";
-  if (cat.includes("slg") || cat.includes("wallet")) return "皮夾 / 零錢包";
-  return "其他包款";
-}
-
-const DEFAULT_SETTINGS = {
-  jpy_rate: 0.215,
-  active_trip: "2026 日本行",
-  owners: ["我", "旅伴"],
-};
-
-const THEME_KEY = "jp_shop_theme";
-
-function getInitialTheme() {
-  const saved = localStorage.getItem(THEME_KEY);
-  if (saved === "dark" || saved === "light") return saved;
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
-function applyTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-  localStorage.setItem(THEME_KEY, theme);
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", theme === "dark" ? "#121417" : "#1e3a5f");
-}
-
-const state = {
-  loading: true,
-  theme: getInitialTheme(),
-  refreshing: false,
-  session: null,
-  activeTab: "shopping", // shopping | outlet | settings
-  settings: { ...DEFAULT_SETTINGS },
-
-  // Shopping data
-  items: [],
-  signedUrls: {}, // image_path -> signedUrl
-  shopSearch: "",
-  shopStatusFilter: "all", // all | pending | bought
-  shopCategoryFilter: "all",
-  shopOwnerFilter: "all",
-  shopTripFilter: "all",
-
-  // Composer state
-  draftTitle: "",
-  draftUrl: "",
-  draftCategory: "藥妝",
-  draftOwner: "我",
-  draftPriceJpy: "",
-  draftQty: "1",
-  draftNote: "",
-  draftTrip: "",
-  draftImageFile: null,
-  draftImagePreview: "",
-  draftImageUrl: "",
-  metaFetching: false,
-  lastFetchedMetaUrl: "",
-  savingDraft: false,
-
-  // Outlet data
-  outletMode: "products", // products | changes
-  outletProducts: [],
-  outletChanges: [],
-  outletBrand: "all",
-  outletType: "all",
-  outletOnlyInStock: true,
-  outletChangeFilter: "all", // all | drop | restock | new
-  outletSearch: "",
-  outletSort: "default",
-  addingOutletUrl: "",
-
-  // Modals
-  lightbox: null, // { src, title, note, url }
-  editingItem: null,
-  editImageFile: null,
-  editImagePreview: "",
-  removeEditImage: false,
-  savingEdit: false,
-
-  // Backup busy flags
-  backupBusy: false,
-  authError: "",
-  authSubmitting: false,
-};
+import { escapeHtml, safeExternalUrl, showToast } from "./utils.js";
+import { renderEditMediaRowHtml, renderModals } from "./views/modalsView.js";
+import { renderOutletResultsHtml, renderOutletTab } from "./views/outletView.js";
+import { renderSettingsTab, renderTagChipsHtml } from "./views/settingsView.js";
+import {
+  renderDraftTwdHintText,
+  renderShoppingComposerMediaHtml,
+  renderShoppingResultsHtml,
+  renderShoppingSummaryHtml,
+  renderShoppingTab,
+} from "./views/shoppingView.js";
 
 let urlMetaTimer = null;
-
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-function safeExternalUrl(raw) {
-  const s = String(raw || "").trim();
-  if (!s) return "";
-  try {
-    const u = new URL(s);
-    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : "";
-  } catch {
-    return "";
-  }
-}
-
-function formatJpy(amount) {
-  if (typeof amount !== "number" || Number.isNaN(amount)) return "";
-  return `¥${Math.round(amount).toLocaleString("en-US")}`;
-}
-
-function formatTwd(jpyAmount) {
-  if (typeof jpyAmount !== "number" || Number.isNaN(jpyAmount)) return "";
-  const rate = Number(state.settings.jpy_rate) || 0.215;
-  return `NT$${Math.round(jpyAmount * rate).toLocaleString("en-US")}`;
-}
-
-function showToast(message, isError = false) {
-  const container = document.getElementById("toast-container");
-  if (!container) return;
-  const el = document.createElement("div");
-  el.className = isError ? "toast toast-error" : "toast";
-  el.textContent = message;
-  container.appendChild(el);
-  setTimeout(() => el.remove(), 3400);
-}
-
-function revokeDraftPreview() {
-  if (state.draftImagePreview && state.draftImagePreview.startsWith("blob:")) {
-    URL.revokeObjectURL(state.draftImagePreview);
-  }
-}
-
-function revokeEditPreview() {
-  if (state.editImagePreview && state.editImagePreview.startsWith("blob:")) {
-    URL.revokeObjectURL(state.editImagePreview);
-  }
-}
-
-function resetDraft() {
-  revokeDraftPreview();
-  state.draftTitle = "";
-  state.draftUrl = "";
-  state.draftPriceJpy = "";
-  state.draftQty = "1";
-  state.draftNote = "";
-  state.draftImageFile = null;
-  state.draftImagePreview = "";
-  state.draftImageUrl = "";
-  state.metaFetching = false;
-  state.lastFetchedMetaUrl = "";
-}
+let realtimeChannel = null;
+let realtimeRefreshTimer = null;
+let eventsBound = false;
 
 async function resolveItemImages(items) {
-  const paths = [...new Set(items.map((i) => i.image_path).filter(Boolean))];
-  await Promise.all(
-    paths.map(async (path) => {
-      if (!state.signedUrls[path]) {
-        const url = await getSignedImageUrl(path);
-        if (url) state.signedUrls[path] = url;
-      }
-    })
-  );
+  const paths = [...new Set((items || []).map((i) => i.image_path).filter(Boolean))];
+  if (paths.length === 0) return false;
+  return getSignedImageUrlsBatch(paths);
 }
 
-function getItemImageSrc(item) {
-  if (item.image_path && state.signedUrls[item.image_path]) {
-    return state.signedUrls[item.image_path];
-  }
-  return safeExternalUrl(item.image_url);
+async function ensureItemImageFresh(item) {
+  if (!item?.image_path) return getItemImageSrc(item);
+  const cached = getCachedSignedImageUrl(item.image_path);
+  if (cached) return cached;
+  return (await getSignedImageUrl(item.image_path)) || safeExternalUrl(item.image_url);
 }
 
-async function loadAllData() {
+async function loadAllData({ silent = false } = {}) {
   const supabase = getSupabase();
   if (!supabase || !state.session) return;
 
   const [settingsRes, itemsRes, outletRes, changesRes] = await Promise.all([
     supabase.from("jp_app_settings").select("value").eq("key", "app_config").maybeSingle(),
-    supabase
-      .from("jp_shopping_items")
-      .select("*")
-      .order("is_bought", { ascending: true })
-      .order("created_at", { ascending: false }),
-    supabase
-      .from("jp_outlet_products")
-      .select("*")
-      .eq("is_active", true)
-      .order("brand", { ascending: true })
-      .order("sale_price", { ascending: true, nullsFirst: false }),
+    fetchAllPaged(() =>
+      supabase
+        .from("jp_shopping_items")
+        .select("*")
+        .order("is_bought", { ascending: true })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+    ),
+    fetchAllPaged(() =>
+      supabase
+        .from("jp_outlet_products")
+        .select("*")
+        .eq("is_active", true)
+        .order("brand", { ascending: true })
+        .order("sale_price", { ascending: true, nullsFirst: false })
+        .order("url_key", { ascending: true })
+    ),
     supabase
       .from("jp_outlet_price_changes")
       .select("*")
@@ -253,30 +89,106 @@ async function loadAllData() {
   ]);
 
   if (settingsRes.data?.value && typeof settingsRes.data.value === "object") {
-    const val = settingsRes.data.value;
-    state.settings = {
-      jpy_rate: Number(val.jpy_rate) || DEFAULT_SETTINGS.jpy_rate,
-      active_trip: String(val.active_trip || DEFAULT_SETTINGS.active_trip),
-      owners: Array.isArray(val.owners) && val.owners.length ? val.owners : DEFAULT_SETTINGS.owners,
-    };
-    if (!state.draftOwner) state.draftOwner = state.settings.owners[0] || "我";
-    if (!state.draftTrip) state.draftTrip = state.settings.active_trip;
+    applyLoadedSettings(settingsRes.data.value);
+  } else {
+    applyLoadedSettings(null);
   }
 
   if (itemsRes.error) {
-    showToast(`讀取購物清單失敗：${itemsRes.error.message}`, true);
+    if (!silent) showToast(`讀取購物清單失敗：${itemsRes.error.message}`, true);
   } else {
     state.items = itemsRes.data || [];
     await resolveItemImages(state.items);
   }
 
   if (outletRes.error) {
-    showToast(`讀取 Outlet 商品失敗：${outletRes.error.message}`, true);
+    if (!silent) showToast(`讀取 Outlet 商品失敗：${outletRes.error.message}`, true);
   } else {
     state.outletProducts = outletRes.data || [];
   }
+
   if (!changesRes.error) {
     state.outletChanges = changesRes.data || [];
+  }
+  state.lastSyncAt = Date.now();
+}
+
+async function refreshShoppingAndSettingsSilently() {
+  const supabase = getSupabase();
+  if (!supabase || !state.session) return;
+
+  const [settingsRes, itemsRes] = await Promise.all([
+    supabase.from("jp_app_settings").select("value").eq("key", "app_config").maybeSingle(),
+    fetchAllPaged(() =>
+      supabase
+        .from("jp_shopping_items")
+        .select("*")
+        .order("is_bought", { ascending: true })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+    ),
+  ]);
+
+  let settingsChanged = false;
+  if (settingsRes.data?.value && typeof settingsRes.data.value === "object") {
+    const prevJson = JSON.stringify(state.settings);
+    applyLoadedSettings(settingsRes.data.value);
+    settingsChanged = JSON.stringify(state.settings) !== prevJson;
+  }
+
+  if (!itemsRes.error) {
+    state.items = itemsRes.data || [];
+    await resolveItemImages(state.items);
+  }
+  state.lastSyncAt = Date.now();
+
+  if (state.activeTab === "shopping") {
+    if (settingsChanged) {
+      updateShoppingComposerPickers();
+    }
+    updateShoppingSummary();
+    updateShoppingResults();
+    updateShoppingFilterSelects();
+  } else if (state.activeTab === "outlet") {
+    updateOutletResults();
+  } else if (state.activeTab === "settings" && !state.settingsDirty && settingsChanged) {
+    renderMainShell();
+  }
+}
+
+function scheduleRealtimeRefresh() {
+  clearTimeout(realtimeRefreshTimer);
+  realtimeRefreshTimer = setTimeout(() => {
+    refreshShoppingAndSettingsSilently().catch(() => {});
+  }, 450);
+}
+
+function setupRealtime() {
+  const supabase = getSupabase();
+  if (!supabase || !state.session || realtimeChannel) return;
+
+  realtimeChannel = supabase
+    .channel("jp-shopping-sync")
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "jp_shopping_items" },
+      () => scheduleRealtimeRefresh()
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "jp_app_settings" },
+      () => scheduleRealtimeRefresh()
+    )
+    .subscribe();
+}
+
+function teardownRealtime() {
+  clearTimeout(realtimeRefreshTimer);
+  realtimeRefreshTimer = null;
+  if (realtimeChannel) {
+    const supabase = getSupabase();
+    supabase?.removeChannel(realtimeChannel).catch(() => {});
+    realtimeChannel = null;
   }
 }
 
@@ -290,8 +202,7 @@ async function uploadCompressedImage(file) {
     .from(STORAGE_BUCKET)
     .upload(path, blob, { contentType, upsert: false });
   if (error) throw error;
-  const signed = await getSignedImageUrl(path);
-  if (signed) state.signedUrls[path] = signed;
+  await getSignedImageUrl(path);
   return path;
 }
 
@@ -303,7 +214,7 @@ async function handleFetchUrlMeta(rawUrl) {
 
   state.lastFetchedMetaUrl = cleanUrl;
   state.metaFetching = true;
-  render();
+  updateComposerMediaRow();
 
   try {
     const { data, error } = await supabase.functions.invoke("fetch-url-meta", {
@@ -312,6 +223,8 @@ async function handleFetchUrlMeta(rawUrl) {
     if (!error && data && data.ok) {
       if (!state.draftTitle.trim() && data.title) {
         state.draftTitle = String(data.title).trim();
+        const titleEl = document.getElementById("draft-title");
+        if (titleEl && !titleEl.value.trim()) titleEl.value = state.draftTitle;
       }
       if (!state.draftImageFile && !state.draftImageUrl && data.image_url) {
         const safeImg = safeExternalUrl(data.image_url);
@@ -319,13 +232,16 @@ async function handleFetchUrlMeta(rawUrl) {
       }
       if (!state.draftPriceJpy && typeof data.price_jpy === "number" && data.price_jpy > 0) {
         state.draftPriceJpy = String(data.price_jpy);
+        const priceEl = document.getElementById("draft-price");
+        if (priceEl && !priceEl.value) priceEl.value = state.draftPriceJpy;
+        updateDraftTwdHint();
       }
     }
   } catch {
     // Graceful fallback: user still has the URL saved even if metadata fetch fails.
   } finally {
     state.metaFetching = false;
-    render();
+    updateComposerMediaRow();
   }
 }
 
@@ -345,7 +261,7 @@ async function handleSaveDraft(e) {
   if (!supabase || !state.session) return;
 
   state.savingDraft = true;
-  render();
+  syncDraftSubmitBtn();
 
   try {
     let imagePath = "";
@@ -366,7 +282,7 @@ async function handleSaveDraft(e) {
       image_path: imagePath,
       image_url: imagePath ? "" : state.draftImageUrl,
       product_url: productUrl,
-      category: state.draftCategory || "其他",
+      category: state.draftCategory || state.settings.categories[0] || "其他",
       price_jpy: priceJpy,
       quantity: qty,
       owner_name: state.draftOwner || "",
@@ -384,12 +300,18 @@ async function handleSaveDraft(e) {
 
     state.items.unshift(data);
     resetDraft();
+    clearComposerInputsDom();
+    updateComposerMediaRow();
+    updateDraftTwdHint();
+    updateShoppingSummary();
+    updateShoppingFilterSelects();
+    updateShoppingResults();
     showToast("已加入購物清單");
   } catch (err) {
     showToast(`新增失敗：${err.message || err}`, true);
   } finally {
     state.savingDraft = false;
-    render();
+    syncDraftSubmitBtn();
   }
 }
 
@@ -411,7 +333,8 @@ async function handleToggleBought(itemId) {
   }
   item.is_bought = nextBought;
   item.bought_at = boughtAt;
-  render();
+  updateShoppingSummary();
+  updateShoppingResults();
 }
 
 async function handleDeleteItem(itemId) {
@@ -430,60 +353,99 @@ async function handleDeleteItem(itemId) {
     await supabase.storage.from(STORAGE_BUCKET).remove([item.image_path]).catch(() => {});
   }
   state.items = state.items.filter((i) => i.id !== itemId);
+  updateShoppingSummary();
+  updateShoppingFilterSelects();
+  updateShoppingResults();
   showToast("已刪除商品");
-  render();
 }
 
-function openEditModal(item) {
+async function openEditModal(item) {
   revokeEditPreview();
   state.editingItem = { ...item };
+  state.editingDraft = {
+    title: item.title || "",
+    product_url: item.product_url || "",
+    category: item.category || state.settings.categories[0] || "其他",
+    owner_name: item.owner_name || "",
+    price_jpy: item.price_jpy ?? "",
+    quantity: String(item.quantity || 1),
+    trip_name: item.trip_name || "",
+    note: item.note || "",
+  };
   state.editImageFile = null;
-  state.editImagePreview = getItemImageSrc(item);
+  state.editImagePreview = await ensureItemImageFresh(item);
   state.removeEditImage = false;
-  render();
+  renderModalRoot();
+}
+
+function closeEditModal() {
+  revokeEditPreview();
+  state.editingItem = null;
+  state.editingDraft = null;
+  state.editImageFile = null;
+  state.editImagePreview = "";
+  state.removeEditImage = false;
+  renderModalRoot();
+}
+
+async function openItemLightbox(item) {
+  const src = await ensureItemImageFresh(item);
+  state.lightbox = {
+    src,
+    title: item.title,
+    note: item.note,
+    url: item.product_url,
+  };
+  renderModalRoot();
 }
 
 async function handleSaveEdit(e) {
   e.preventDefault();
   const editing = state.editingItem;
-  if (!editing) return;
+  const draft = state.editingDraft;
+  if (!editing || !draft) return;
   const supabase = getSupabase();
   if (!supabase) return;
 
   state.savingEdit = true;
-  render();
+  const submitBtn = document.getElementById("btn-save-edit");
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = "儲存中...";
+  }
 
+  let newlyUploadedPath = "";
   try {
     let nextImagePath = editing.image_path || "";
     let nextImageUrl = editing.image_url || "";
+    let oldPathToDelete = "";
 
     if (state.removeEditImage) {
-      if (nextImagePath) {
-        await supabase.storage.from(STORAGE_BUCKET).remove([nextImagePath]).catch(() => {});
-      }
+      if (nextImagePath) oldPathToDelete = nextImagePath;
       nextImagePath = "";
       nextImageUrl = "";
     }
 
     if (state.editImageFile) {
-      const oldPath = nextImagePath;
-      nextImagePath = await uploadCompressedImage(state.editImageFile);
+      newlyUploadedPath = await uploadCompressedImage(state.editImageFile);
+      if (nextImagePath) oldPathToDelete = nextImagePath;
+      nextImagePath = newlyUploadedPath;
       nextImageUrl = "";
-      if (oldPath) {
-        await supabase.storage.from(STORAGE_BUCKET).remove([oldPath]).catch(() => {});
-      }
     }
 
-    const form = e.target;
-    const title = form.querySelector('[name="title"]').value.trim() || "未命名商品";
-    const productUrl = safeExternalUrl(form.querySelector('[name="product_url"]').value);
-    const category = form.querySelector('[name="category"]').value;
-    const ownerName = form.querySelector('[name="owner_name"]').value.trim();
-    const rawPrice = form.querySelector('[name="price_jpy"]').value.trim();
-    const priceJpy = rawPrice !== "" && Number.isFinite(Number(rawPrice)) ? Math.round(Number(rawPrice)) : null;
-    const quantity = Math.max(1, parseInt(form.querySelector('[name="quantity"]').value, 10) || 1);
-    const tripName = form.querySelector('[name="trip_name"]').value.trim() || state.settings.active_trip;
-    const note = form.querySelector('[name="note"]').value.trim();
+    const title = String(draft.title || "").trim() || "未命名商品";
+    const productUrl = safeExternalUrl(draft.product_url);
+    const category = draft.category || state.settings.categories[0] || "其他";
+    const ownerName = String(draft.owner_name || "").trim();
+    const rawPrice = String(draft.price_jpy ?? "").trim();
+    const parsedPrice = Number(rawPrice);
+    const priceJpy =
+      rawPrice !== "" && Number.isFinite(parsedPrice) && parsedPrice >= 0
+        ? Math.round(parsedPrice)
+        : null;
+    const quantity = Math.max(1, parseInt(draft.quantity, 10) || 1);
+    const tripName = String(draft.trip_name || "").trim() || state.settings.active_trip;
+    const note = String(draft.note || "").trim();
 
     const updates = {
       title,
@@ -506,15 +468,28 @@ async function handleSaveEdit(e) {
       .single();
     if (error) throw error;
 
+    if (oldPathToDelete && oldPathToDelete !== nextImagePath) {
+      await supabase.storage.from(STORAGE_BUCKET).remove([oldPathToDelete]).catch(() => {});
+    }
+
     state.items = state.items.map((it) => (it.id === editing.id ? data : it));
-    revokeEditPreview();
-    state.editingItem = null;
+    closeEditModal();
+    updateShoppingSummary();
+    updateShoppingFilterSelects();
+    updateShoppingResults();
     showToast("已儲存修改");
   } catch (err) {
+    if (newlyUploadedPath) {
+      await supabase.storage.from(STORAGE_BUCKET).remove([newlyUploadedPath]).catch(() => {});
+    }
     showToast(`儲存失敗：${err.message || err}`, true);
   } finally {
     state.savingEdit = false;
-    render();
+    const btn = document.getElementById("btn-save-edit");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "儲存變更";
+    }
   }
 }
 
@@ -525,7 +500,7 @@ async function handleAddOutletToList(outletUrlKey) {
   if (!supabase || !state.session) return;
 
   state.addingOutletUrl = outletUrlKey;
-  render();
+  updateOutletResults();
   try {
     const payload = {
       trip_name: state.settings.active_trip || "2026 日本行",
@@ -553,94 +528,136 @@ async function handleAddOutletToList(outletUrlKey) {
     showToast(`加入失敗：${err.message || err}`, true);
   } finally {
     state.addingOutletUrl = "";
-    render();
+    updateOutletResults();
+  }
+}
+
+function getTagGroupArray(group) {
+  return group === "categories" ? state.settingsDraftCategories : state.settingsDraftOwners;
+}
+
+function setTagGroupArray(group, next) {
+  if (group === "categories") state.settingsDraftCategories = next;
+  else state.settingsDraftOwners = next;
+}
+
+function updateSettingsTagsDom(group) {
+  const container = document.getElementById(`tag-chips-${group}`);
+  if (container) {
+    container.innerHTML = renderTagChipsHtml(group, getTagGroupArray(group));
+  }
+}
+
+function addTagsToGroup(group, rawText) {
+  const additions = parseTagInput(rawText);
+  if (additions.length === 0) return false;
+
+  const current = getTagGroupArray(group);
+  const merged = [...current];
+  let added = 0;
+  for (const tag of additions) {
+    if (!merged.includes(tag)) {
+      merged.push(tag);
+      added += 1;
+    }
+  }
+  setTagGroupArray(group, merged);
+  if (group === "categories") state.settingsCategoryInput = "";
+  else state.settingsOwnerInput = "";
+
+  const inputEl = document.getElementById(`tag-input-${group}`);
+  if (inputEl) inputEl.value = "";
+  state.settingsDirty = true;
+  updateSettingsTagsDom(group);
+  return added > 0;
+}
+
+function removeTagFromGroup(group, value) {
+  const current = getTagGroupArray(group);
+  const next = current.filter((t) => t !== value);
+  setTagGroupArray(group, next);
+  state.settingsDirty = true;
+  updateSettingsTagsDom(group);
+}
+
+function resetTagGroup(group) {
+  if (group === "categories") {
+    state.settingsDraftCategories = [...DEFAULT_CATEGORIES];
+    state.settingsDirty = true;
+    updateSettingsTagsDom("categories");
+    showToast("已恢復預設分類（請按「儲存設定」套用）");
   }
 }
 
 async function handleSaveSettings(e) {
   e.preventDefault();
-  const form = e.target;
-  const jpyRate = Number(form.querySelector('[name="jpy_rate"]').value);
-  const activeTrip = form.querySelector('[name="active_trip"]').value.trim() || "2026 日本行";
-  const rawOwners = form.querySelector('[name="owners"]').value;
-  const owners = rawOwners
-    .split(/[,，]/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+
+  // Flush any pending un-submitted text typed in the tag inputs.
+  if (state.settingsOwnerInput.trim()) {
+    addTagsToGroup("owners", state.settingsOwnerInput);
+  }
+  if (state.settingsCategoryInput.trim()) {
+    addTagsToGroup("categories", state.settingsCategoryInput);
+  }
+
+  const jpyRate = Number(state.settingsDraftRate);
+  const activeTrip = state.settingsDraftTrip.trim() || "2026 日本行";
+  const owners = [...new Set(state.settingsDraftOwners.map((s) => s.trim()).filter(Boolean))];
+  const categories = [...new Set(state.settingsDraftCategories.map((s) => s.trim()).filter(Boolean))];
+
+  if (owners.length === 0) {
+    showToast("請至少保留 1 個快速對象標籤", true);
+    return;
+  }
+  if (categories.length === 0) {
+    showToast("請至少保留 1 個商品分類標籤", true);
+    return;
+  }
 
   const nextSettings = {
     jpy_rate: Number.isFinite(jpyRate) && jpyRate > 0 ? jpyRate : 0.215,
     active_trip: activeTrip,
-    owners: owners.length ? owners : ["我", "旅伴"],
+    owners,
+    categories,
   };
 
   const supabase = getSupabase();
   if (!supabase) return;
 
-  const { error } = await supabase
-    .from("jp_app_settings")
-    .upsert({ key: "app_config", value: nextSettings });
-  if (error) {
-    showToast(`儲存設定失敗：${error.message}`, true);
-    return;
+  state.savingSettings = true;
+  const saveBtn = document.getElementById("btn-save-settings");
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = "儲存中...";
   }
-  state.settings = nextSettings;
-  state.draftTrip = nextSettings.active_trip;
-  if (!nextSettings.owners.includes(state.draftOwner)) {
-    state.draftOwner = nextSettings.owners[0];
-  }
-  showToast("全站設定已更新並同步給旅伴");
-  render();
-}
 
-function getFilteredShoppingItems() {
-  const kw = state.shopSearch.trim().toLowerCase();
-  return state.items.filter((item) => {
-    if (state.shopStatusFilter === "pending" && item.is_bought) return false;
-    if (state.shopStatusFilter === "bought" && !item.is_bought) return false;
-    if (state.shopCategoryFilter !== "all" && item.category !== state.shopCategoryFilter) return false;
-    if (state.shopOwnerFilter !== "all" && item.owner_name !== state.shopOwnerFilter) return false;
-    if (state.shopTripFilter !== "all" && item.trip_name !== state.shopTripFilter) return false;
-    if (kw) {
-      const text = `${item.title} ${item.note} ${item.category} ${item.owner_name}`.toLowerCase();
-      if (!text.includes(kw)) return false;
+  try {
+    const { error } = await supabase
+      .from("jp_app_settings")
+      .upsert({ key: "app_config", value: nextSettings });
+    if (error) throw error;
+
+    state.settingsDirty = false;
+    applyLoadedSettings(nextSettings);
+    state.draftTrip = state.settings.active_trip;
+    syncSettingsDraftFromState(true);
+    showToast("全站設定已更新並同步給旅伴");
+    renderMainShell();
+  } catch (err) {
+    showToast(`儲存設定失敗：${err.message || err}`, true);
+  } finally {
+    state.savingSettings = false;
+    const btn = document.getElementById("btn-save-settings");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "儲存設定";
     }
-    return true;
-  });
-}
-
-function getFilteredOutletProducts() {
-  const kw = state.outletSearch.trim().toLowerCase();
-  const filtered = state.outletProducts.filter((p) => {
-    const itemType = classifyOutletType(p);
-    if (state.outletBrand !== "all" && p.brand !== state.outletBrand) return false;
-    if (state.outletType !== "all" && itemType !== state.outletType) return false;
-    if (state.outletOnlyInStock && p.stock_status !== "有庫存") return false;
-    if (state.outletChangeFilter === "drop" && !String(p.price_change).includes("降價")) return false;
-    if (state.outletChangeFilter === "restock" && !String(p.price_change).includes("補貨")) return false;
-    if (state.outletChangeFilter === "new" && !String(p.price_change).includes("新上架")) return false;
-    if (kw) {
-      const aliases = OUTLET_TYPE_ALIASES[itemType] || "";
-      const text = `${p.brand} ${p.category} ${itemType} ${aliases} ${p.name} ${p.price_change}`.toLowerCase();
-      if (!text.includes(kw)) return false;
-    }
-    return true;
-  });
-
-  if (state.outletSort === "price_asc") {
-    filtered.sort((a, b) => (a.sale_price ?? 9e9) - (b.sale_price ?? 9e9));
-  } else if (state.outletSort === "price_desc") {
-    filtered.sort((a, b) => (b.sale_price ?? -1) - (a.sale_price ?? -1));
-  } else if (state.outletSort === "updated") {
-    filtered.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
   }
-  return filtered;
 }
 
 function renderLoginScreen() {
   const cfg = getRuntimeConfig();
   const needsConfig = !cfg.url || !cfg.anonKey;
-
   const themeToggleLabel = state.theme === "dark" ? "淺色模式" : "深色模式";
 
   return `
@@ -692,553 +709,7 @@ function renderLoginScreen() {
   `;
 }
 
-function renderShoppingItemCard(item) {
-  const imgSrc = getItemImageSrc(item);
-  const extUrl = safeExternalUrl(item.product_url);
-  const qty = Math.max(1, Number(item.quantity) || 1);
-  const totalJpy = typeof item.price_jpy === "number" ? item.price_jpy * qty : null;
-  const metaParts = [item.category || "其他"];
-  if (item.owner_name) metaParts.push(item.owner_name);
-  if (qty > 1) metaParts.push(`數量 ${qty}`);
-  if (item.trip_name) metaParts.push(item.trip_name);
-
-  return `
-    <article class="item-card ${item.is_bought ? "is-bought" : ""}" data-item-id="${escapeHtml(item.id)}">
-      <button type="button" class="item-thumb-btn" data-action="lightbox" data-id="${escapeHtml(item.id)}" aria-label="放大查看 ${escapeHtml(item.title)}">
-        ${
-          imgSrc
-            ? `<img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(item.title)}" loading="lazy" referrerpolicy="no-referrer" />`
-            : `<span class="thumb-placeholder">無圖片</span>`
-        }
-      </button>
-      <div class="item-body">
-        <h3 class="item-title">${escapeHtml(item.title)}</h3>
-        <p class="item-meta">${escapeHtml(metaParts.join(" · "))}</p>
-        ${
-          totalJpy !== null
-            ? `<p class="item-price num">${formatJpy(totalJpy)}<span class="item-price-twd num">約 ${formatTwd(totalJpy)}</span></p>`
-            : ""
-        }
-        ${item.note ? `<p class="item-note">${escapeHtml(item.note)}</p>` : ""}
-        <div class="item-actions">
-          <button type="button" class="check-btn ${item.is_bought ? "checked" : ""}" data-action="toggle-bought" data-id="${escapeHtml(item.id)}">
-            ${item.is_bought ? "✓ 已買到" : "標記已買"}
-          </button>
-          <button type="button" class="btn btn-ghost" data-action="edit-item" data-id="${escapeHtml(item.id)}">編輯</button>
-          ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">原網址</a>` : ""}
-          <button type="button" class="btn btn-ghost" data-action="delete-item" data-id="${escapeHtml(item.id)}" style="color:var(--danger)">刪除</button>
-        </div>
-      </div>
-    </article>
-  `;
-}
-
-function renderShoppingTab() {
-  const allTrips = [...new Set([state.settings.active_trip, ...state.items.map((i) => i.trip_name).filter(Boolean)])];
-  const allOwners = [...new Set([...state.settings.owners, ...state.items.map((i) => i.owner_name).filter(Boolean)])];
-
-  const pendingAll = state.items.filter((i) => !i.is_bought);
-  const boughtAll = state.items.filter((i) => i.is_bought);
-  const pendingJpy = pendingAll.reduce((sum, i) => sum + (Number(i.price_jpy) || 0) * (Number(i.quantity) || 1), 0);
-  const boughtJpy = boughtAll.reduce((sum, i) => sum + (Number(i.price_jpy) || 0) * (Number(i.quantity) || 1), 0);
-
-  const filtered = getFilteredShoppingItems();
-
-  const previewSrc = state.draftImagePreview || safeExternalUrl(state.draftImageUrl);
-  const draftJpyNum = Number(state.draftPriceJpy);
-  const draftQtyNum = Math.max(1, parseInt(state.draftQty, 10) || 1);
-  const draftTwdHint =
-    state.draftPriceJpy.trim() !== "" && Number.isFinite(draftJpyNum) && draftJpyNum > 0
-      ? `約 ${formatTwd(draftJpyNum * draftQtyNum)}`
-      : "";
-
-  return `
-    <div class="page-header">
-      <h1 class="page-title">日本購物清單</h1>
-      <div class="summary-line num">
-        <span>待買 <strong>${pendingAll.length}</strong> 件（${formatJpy(pendingJpy)} / ${formatTwd(pendingJpy)}）</span>
-        <span>已買 <strong>${boughtAll.length}</strong> 件（${formatJpy(boughtJpy)} / ${formatTwd(boughtJpy)}）</span>
-      </div>
-    </div>
-
-    <section class="surface composer" aria-label="快速新增商品">
-      <div class="composer-head">
-        <h2>隨手記一筆</h2>
-        <span class="composer-hint">只填名稱、只貼網址、或直接 Ctrl+V 貼截圖／拍照都能存</span>
-      </div>
-
-      <form id="composer-form">
-        <div class="composer-grid">
-          <div class="composer-inputs">
-            <input
-              id="draft-title"
-              type="text"
-              class="input"
-              placeholder="商品名稱（例如：EVE 止痛藥 藍色）"
-              value="${escapeHtml(state.draftTitle)}"
-            />
-            <input
-              id="draft-url"
-              type="url"
-              class="input"
-              placeholder="貼上商品網址（自動抓標題與封面圖）"
-              value="${escapeHtml(state.draftUrl)}"
-            />
-          </div>
-          <button type="submit" class="btn btn-primary" ${state.savingDraft ? "disabled" : ""}>
-            ${state.savingDraft ? "儲存中..." : "＋ 加入清單"}
-          </button>
-        </div>
-
-        <div class="composer-media-row">
-          <label class="btn" for="draft-file">
-            選擇圖片 / 手機拍照
-          </label>
-          <input id="draft-file" type="file" accept="image/*" class="sr-only" />
-          ${state.metaFetching ? `<span class="composer-hint">正在讀取網址商品資訊...</span>` : ""}
-          ${
-            previewSrc
-              ? `
-                <div class="preview-thumb-wrap">
-                  <img src="${escapeHtml(previewSrc)}" alt="預覽圖" referrerpolicy="no-referrer" />
-                  <button type="button" class="preview-clear-btn" id="clear-draft-image" aria-label="移除圖片">×</button>
-                </div>
-              `
-              : `<span class="composer-hint">也可直接在頁面按 Ctrl+V 貼上截圖</span>`
-          }
-        </div>
-
-        <div class="tag-picker" role="group" aria-label="商品分類">
-          ${DEFAULT_CATEGORIES.map(
-            (cat) => `
-              <button
-                type="button"
-                class="tag-option"
-                data-pick-category="${escapeHtml(cat)}"
-                aria-pressed="${state.draftCategory === cat ? "true" : "false"}"
-              >${escapeHtml(cat)}</button>
-            `
-          ).join("")}
-        </div>
-
-        <div class="tag-picker" role="group" aria-label="誰要買">
-          ${allOwners
-            .map(
-              (owner) => `
-                <button
-                  type="button"
-                  class="tag-option"
-                  data-pick-owner="${escapeHtml(owner)}"
-                  aria-pressed="${state.draftOwner === owner ? "true" : "false"}"
-                >${escapeHtml(owner)}</button>
-              `
-            )
-            .join("")}
-        </div>
-
-        <details class="composer-extra">
-          <summary>展開更多細節（日幣價格、數量、備註、旅程 — 選填）</summary>
-          <div class="extra-grid">
-            <div>
-              <label class="field-label" for="draft-price">日幣單價（¥）${draftTwdHint ? ` · ${draftTwdHint}` : ""}</label>
-              <input id="draft-price" type="number" min="0" step="1" class="input" placeholder="例如：1500" value="${escapeHtml(state.draftPriceJpy)}" />
-            </div>
-            <div>
-              <label class="field-label" for="draft-qty">數量</label>
-              <input id="draft-qty" type="number" min="1" step="1" class="input" value="${escapeHtml(state.draftQty)}" />
-            </div>
-            <div>
-              <label class="field-label" for="draft-trip">旅程標籤</label>
-              <input id="draft-trip" type="text" class="input" value="${escapeHtml(state.draftTrip || state.settings.active_trip)}" />
-            </div>
-            <div>
-              <label class="field-label" for="draft-note">備註（色號 / 尺寸 / 代購對象）</label>
-              <input id="draft-note" type="text" class="input" placeholder="例如：M 號黑色、幫媽媽買" value="${escapeHtml(state.draftNote)}" />
-            </div>
-          </div>
-        </details>
-      </form>
-    </section>
-
-    <div class="toolbar">
-      <input id="shop-search" type="search" class="input input-search" placeholder="搜尋商品名稱或備註..." value="${escapeHtml(state.shopSearch)}" />
-      <select id="shop-status-filter" class="select select-compact" aria-label="購買狀態">
-        <option value="all" ${state.shopStatusFilter === "all" ? "selected" : ""}>全部狀態</option>
-        <option value="pending" ${state.shopStatusFilter === "pending" ? "selected" : ""}>只看未買</option>
-        <option value="bought" ${state.shopStatusFilter === "bought" ? "selected" : ""}>只看已買</option>
-      </select>
-      <select id="shop-cat-filter" class="select select-compact" aria-label="分類篩選">
-        <option value="all" ${state.shopCategoryFilter === "all" ? "selected" : ""}>全部分類</option>
-        ${DEFAULT_CATEGORIES.map(
-          (c) => `<option value="${escapeHtml(c)}" ${state.shopCategoryFilter === c ? "selected" : ""}>${escapeHtml(c)}</option>`
-        ).join("")}
-      </select>
-      <select id="shop-owner-filter" class="select select-compact" aria-label="對象篩選">
-        <option value="all" ${state.shopOwnerFilter === "all" ? "selected" : ""}>所有人</option>
-        ${allOwners.map(
-          (o) => `<option value="${escapeHtml(o)}" ${state.shopOwnerFilter === o ? "selected" : ""}>${escapeHtml(o)}</option>`
-        ).join("")}
-      </select>
-      ${
-        allTrips.length > 1
-          ? `
-            <select id="shop-trip-filter" class="select select-compact" aria-label="旅程篩選">
-              <option value="all" ${state.shopTripFilter === "all" ? "selected" : ""}>全部旅程</option>
-              ${allTrips.map(
-                (t) => `<option value="${escapeHtml(t)}" ${state.shopTripFilter === t ? "selected" : ""}>${escapeHtml(t)}</option>`
-              ).join("")}
-            </select>
-          `
-          : ""
-      }
-    </div>
-
-    <div id="shopping-results">
-      ${renderShoppingResultsHtml(filtered)}
-    </div>
-  `;
-}
-
-function renderShoppingResultsHtml(filtered) {
-  const pendingFiltered = filtered.filter((i) => !i.is_bought);
-  const boughtFiltered = filtered.filter((i) => i.is_bought);
-  if (filtered.length === 0) {
-    return `<div class="empty-state">目前沒有符合條件的商品，從上方「隨手記一筆」或「Outlet 追蹤」新增吧！</div>`;
-  }
-  return `
-    ${
-      pendingFiltered.length > 0
-        ? `
-          <h2 class="section-heading">待購買 (${pendingFiltered.length})</h2>
-          <div class="shopping-grid">${pendingFiltered.map(renderShoppingItemCard).join("")}</div>
-        `
-        : ""
-    }
-    ${
-      boughtFiltered.length > 0
-        ? `
-          <h2 class="section-heading">已購買 (${boughtFiltered.length})</h2>
-          <div class="shopping-grid">${boughtFiltered.map(renderShoppingItemCard).join("")}</div>
-        `
-        : ""
-    }
-  `;
-}
-
-function renderOutletCard(prod) {
-  const imgUrl = safeExternalUrl(prod.image_url);
-  const extUrl = safeExternalUrl(prod.url);
-  const isOut = prod.stock_status !== "有庫存";
-  const itemType = classifyOutletType(prod);
-  const isSlg = /slg|wallet/i.test(String(prod.category || "")) || itemType === "皮夾 / 零錢包" || itemType === "卡夾 / 鑰匙包";
-  const changeText = String(prod.price_change || "");
-  const changeClass = changeText.includes("降價")
-    ? "outlet-change-drop"
-    : changeText.includes("補貨") || changeText.includes("新上架")
-    ? "outlet-change-restock"
-    : "outlet-change-neutral";
-
-  return `
-    <article class="outlet-card">
-      <button type="button" class="outlet-img-btn ${isSlg ? "is-slg" : ""}" data-action="outlet-lightbox" data-url-key="${escapeHtml(prod.url_key)}" aria-label="放大查看 ${escapeHtml(prod.name)}">
-        ${
-          imgUrl
-            ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(prod.name)}" loading="lazy" referrerpolicy="no-referrer" />`
-            : `<span class="thumb-placeholder">暫無圖片</span>`
-        }
-      </button>
-      <div class="outlet-body">
-        <div class="outlet-meta" title="${escapeHtml(prod.category)}">
-          <span>${escapeHtml(prod.brand)} · ${escapeHtml(itemType)}</span>
-          ${isOut ? ` · <span class="outlet-stock-out">缺貨</span>` : ""}
-        </div>
-        <h3 class="outlet-name">${escapeHtml(prod.name)}</h3>
-        <div class="outlet-pricing num">
-          <span class="outlet-sale">${escapeHtml(prod.sale_price_str || formatJpy(prod.sale_price) || "價格洽官網")}</span>
-          ${prod.original_price_str ? `<span class="outlet-orig">${escapeHtml(prod.original_price_str)}</span>` : ""}
-        </div>
-        ${
-          typeof prod.sale_price === "number"
-            ? `<div class="outlet-meta num">約 ${formatTwd(prod.sale_price)}</div>`
-            : ""
-        }
-        ${changeText ? `<div class="${changeClass}">${escapeHtml(changeText)}</div>` : ""}
-        <div class="outlet-actions">
-          ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer" class="btn">看官網</a>` : ""}
-          <button
-            type="button"
-            class="btn btn-primary"
-            data-action="add-outlet"
-            data-url-key="${escapeHtml(prod.url_key)}"
-            ${state.addingOutletUrl === prod.url_key ? "disabled" : ""}
-          >${state.addingOutletUrl === prod.url_key ? "加入中..." : "＋清單"}</button>
-        </div>
-      </div>
-    </article>
-  `;
-}
-
-function renderOutletTab() {
-  const products = getFilteredOutletProducts();
-  const latestSync = state.outletProducts[0]?.updated_at || "尚未同步";
-  const changeLabels = {
-    drop: "降價",
-    increase: "漲價",
-    restock: "補貨",
-    new: "新上架",
-  };
-
-  return `
-    <div class="page-header">
-      <h1 class="page-title">Outlet 價格追蹤</h1>
-      <div class="summary-line num">
-        <span>追蹤商品 <strong>${state.outletProducts.length}</strong> 件</span>
-        <span>最近更新：${escapeHtml(latestSync)}</span>
-      </div>
-    </div>
-
-    <div class="toolbar">
-      <div class="nav-segmented" role="tablist" aria-label="Outlet 檢視模式">
-        <button type="button" class="nav-tab" id="outlet-products-tab-btn" data-outlet-mode="products" aria-selected="${state.outletMode === "products"}">商品牆 (${products.length})</button>
-        <button type="button" class="nav-tab" data-outlet-mode="changes" aria-selected="${state.outletMode === "changes"}">價格異動紀錄 (${state.outletChanges.length})</button>
-      </div>
-    </div>
-
-    ${
-      state.outletMode === "products"
-        ? `
-          <div class="toolbar">
-            <input id="outlet-search" type="search" class="input input-search" placeholder="搜尋名稱或中文品項（例如：背包、皮夾、托特）..." value="${escapeHtml(state.outletSearch)}" />
-            <select id="outlet-brand" class="select select-compact" aria-label="品牌">
-              <option value="all" ${state.outletBrand === "all" ? "selected" : ""}>全部品牌</option>
-              <option value="Michael Kors" ${state.outletBrand === "Michael Kors" ? "selected" : ""}>Michael Kors</option>
-              <option value="Coach" ${state.outletBrand === "Coach" ? "selected" : ""}>Coach</option>
-            </select>
-            <select id="outlet-type" class="select select-compact" aria-label="品項分類">
-              <option value="all" ${state.outletType === "all" ? "selected" : ""}>全部品項</option>
-              ${OUTLET_TYPES.map(
-                (t) => `<option value="${escapeHtml(t)}" ${state.outletType === t ? "selected" : ""}>${escapeHtml(t)}</option>`
-              ).join("")}
-            </select>
-            <select id="outlet-change-filter" class="select select-compact" aria-label="異動篩選">
-              <option value="all" ${state.outletChangeFilter === "all" ? "selected" : ""}>全部狀態</option>
-              <option value="drop" ${state.outletChangeFilter === "drop" ? "selected" : ""}>只看降價</option>
-              <option value="restock" ${state.outletChangeFilter === "restock" ? "selected" : ""}>只看補貨</option>
-              <option value="new" ${state.outletChangeFilter === "new" ? "selected" : ""}>只看新上架</option>
-            </select>
-            <select id="outlet-sort" class="select select-compact" aria-label="排序">
-              <option value="default" ${state.outletSort === "default" ? "selected" : ""}>預設排序</option>
-              <option value="price_asc" ${state.outletSort === "price_asc" ? "selected" : ""}>價格由低到高</option>
-              <option value="price_desc" ${state.outletSort === "price_desc" ? "selected" : ""}>價格由高到低</option>
-              <option value="updated" ${state.outletSort === "updated" ? "selected" : ""}>最新更新</option>
-            </select>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:var(--text-sm);cursor:pointer;">
-              <input id="outlet-in-stock" type="checkbox" ${state.outletOnlyInStock ? "checked" : ""} />
-              只看有庫存
-            </label>
-          </div>
-
-          <div id="outlet-results">
-            ${renderOutletResultsHtml(products)}
-          </div>
-        `
-        : `
-          ${
-            state.outletChanges.length === 0
-              ? `<div class="empty-state">尚無價格異動紀錄，爬蟲偵測到降價、漲價、補貨或新上架時會自動顯示於此。</div>`
-              : `
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>時間</th>
-                        <th>類型</th>
-                        <th>品牌</th>
-                        <th>商品</th>
-                        <th>價格變化</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${state.outletChanges
-                        .map((c) => {
-                          const extUrl = safeExternalUrl(c.url);
-                          const label = changeLabels[c.change_type] || c.change_type;
-                          const priceDesc =
-                            c.old_price && c.new_price
-                              ? `${formatJpy(c.old_price)} → ${formatJpy(c.new_price)} (${c.diff_percent ? `${c.diff_percent}%` : ""})`
-                              : c.new_price_str || formatJpy(c.new_price) || "-";
-                          return `
-                            <tr>
-                              <td class="num">${escapeHtml(String(c.recorded_at || "").slice(0, 16).replace("T", " "))}</td>
-                              <td>${escapeHtml(label)}</td>
-                              <td>${escapeHtml(c.brand)}</td>
-                              <td>${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)}</a>` : escapeHtml(c.name)}</td>
-                              <td class="num">${escapeHtml(priceDesc)}</td>
-                            </tr>
-                          `;
-                        })
-                        .join("")}
-                    </tbody>
-                  </table>
-                </div>
-              `
-          }
-        `
-    }
-  `;
-}
-
-function renderSettingsTab() {
-  return `
-    <div class="page-header">
-      <h1 class="page-title">設定與資料備份</h1>
-    </div>
-
-    <div class="settings-grid">
-      <section class="surface settings-card">
-        <h2>旅程與匯率設定</h2>
-        <p class="help-text">這裡的設定會同步給所有登入的旅伴。</p>
-        <form id="settings-form" style="margin-top:14px">
-          <div class="field-group">
-            <label class="field-label" for="set-rate">日幣換算台幣匯率（JPY → TWD）</label>
-            <input id="set-rate" name="jpy_rate" type="number" step="0.001" min="0.01" class="input" value="${escapeHtml(state.settings.jpy_rate)}" required />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="set-trip">預設旅程名稱</label>
-            <input id="set-trip" name="active_trip" type="text" class="input" value="${escapeHtml(state.settings.active_trip)}" required />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="set-owners">快速對象標籤（逗號分隔）</label>
-            <input id="set-owners" name="owners" type="text" class="input" value="${escapeHtml((state.settings.owners || []).join("、"))}" />
-          </div>
-          <button type="submit" class="btn btn-primary">儲存設定</button>
-        </form>
-      </section>
-
-      <section class="surface settings-card">
-        <h2>備份與資源釋出</h2>
-        <p class="help-text">
-          回國後若想暫停或刪除 Supabase 專案以釋出免費額度，可先匯出完整 ZIP（含所有上傳圖片與清單 JSON），下次出國重建資料庫後一鍵匯入即可。
-        </p>
-        <div class="backup-actions">
-          <button type="button" id="btn-export-zip" class="btn btn-primary" ${state.backupBusy ? "disabled" : ""}>
-            ${state.backupBusy ? "處理中..." : "一鍵匯出完整備份（ZIP 含圖片）"}
-          </button>
-          <button type="button" id="btn-export-csv" class="btn">
-            匯出試算表格式（CSV）
-          </button>
-          <div style="margin-top:8px;padding-top:12px;border-top:1px solid var(--border);">
-            <label class="field-label" for="import-trip-override">還原時覆蓋旅程名稱（選填，留空則保留原旅程名稱）</label>
-            <input id="import-trip-override" type="text" class="input" style="margin:6px 0 10px;" placeholder="例如：2027 東京行" />
-            <label class="btn" for="input-import-zip" style="width:100%;">
-              從 ZIP 備份檔還原清單與圖片
-            </label>
-            <input id="input-import-zip" type="file" accept=".zip" class="sr-only" />
-          </div>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
-function renderModals() {
-  let html = "";
-
-  if (state.lightbox) {
-    const lb = state.lightbox;
-    const ext = safeExternalUrl(lb.url);
-    html += `
-      <div class="modal-backdrop" id="lightbox-backdrop">
-        <div class="lightbox-card" role="dialog" aria-modal="true" aria-label="放大商品圖片">
-          <div class="modal-header">
-            <h2>${escapeHtml(lb.title)}</h2>
-            <button type="button" class="btn btn-ghost" id="close-lightbox">關閉</button>
-          </div>
-          ${lb.src ? `<img src="${escapeHtml(lb.src)}" alt="${escapeHtml(lb.title)}" referrerpolicy="no-referrer" />` : `<div class="empty-state">此項目沒有圖片</div>`}
-          ${lb.note ? `<p style="margin:0;color:var(--text-muted);">${escapeHtml(lb.note)}</p>` : ""}
-          ${ext ? `<a href="${escapeHtml(ext)}" target="_blank" rel="noopener noreferrer" class="btn" style="align-self:flex-start;">開啟商品原網址</a>` : ""}
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.editingItem) {
-    const it = state.editingItem;
-    const preview = state.removeEditImage ? "" : (state.editImagePreview || getItemImageSrc(it));
-    html += `
-      <div class="modal-backdrop" id="edit-backdrop">
-        <div class="modal-card" role="dialog" aria-modal="true" aria-label="編輯商品">
-          <div class="modal-header">
-            <h2>編輯商品</h2>
-            <button type="button" class="btn btn-ghost" id="close-edit">取消</button>
-          </div>
-          <form id="edit-form">
-            <div class="field-group">
-              <label class="field-label">商品名稱</label>
-              <input name="title" type="text" class="input" value="${escapeHtml(it.title)}" required />
-            </div>
-            <div class="field-group">
-              <label class="field-label">商品網址</label>
-              <input name="product_url" type="url" class="input" value="${escapeHtml(it.product_url || "")}" />
-            </div>
-            <div class="extra-grid" style="margin-bottom:14px;">
-              <div>
-                <label class="field-label">分類</label>
-                <select name="category" class="select">
-                  ${DEFAULT_CATEGORIES.map((c) => `<option value="${escapeHtml(c)}" ${it.category === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}
-                </select>
-              </div>
-              <div>
-                <label class="field-label">誰要買</label>
-                <input name="owner_name" type="text" class="input" value="${escapeHtml(it.owner_name || "")}" />
-              </div>
-              <div>
-                <label class="field-label">日幣單價</label>
-                <input name="price_jpy" type="number" min="0" step="1" class="input" value="${it.price_jpy ?? ""}" />
-              </div>
-              <div>
-                <label class="field-label">數量</label>
-                <input name="quantity" type="number" min="1" step="1" class="input" value="${it.quantity || 1}" />
-              </div>
-            </div>
-            <div class="field-group">
-              <label class="field-label">旅程標籤</label>
-              <input name="trip_name" type="text" class="input" value="${escapeHtml(it.trip_name || "")}" />
-            </div>
-            <div class="field-group">
-              <label class="field-label">備註</label>
-              <textarea name="note" class="textarea">${escapeHtml(it.note || "")}</textarea>
-            </div>
-            <div class="field-group">
-              <label class="field-label">商品圖片</label>
-              <div class="composer-media-row" style="margin-top:0;">
-                <label class="btn" for="edit-file">更換圖片</label>
-                <input id="edit-file" type="file" accept="image/*" class="sr-only" />
-                ${
-                  preview
-                    ? `
-                      <div class="preview-thumb-wrap">
-                        <img src="${escapeHtml(preview)}" alt="商品圖" referrerpolicy="no-referrer" />
-                        <button type="button" class="preview-clear-btn" id="remove-edit-img" aria-label="移除圖片">×</button>
-                      </div>
-                    `
-                    : `<span class="composer-hint">無圖片</span>`
-                }
-              </div>
-            </div>
-            <button type="submit" class="btn btn-primary" style="width:100%" ${state.savingEdit ? "disabled" : ""}>
-              ${state.savingEdit ? "儲存中..." : "儲存變更"}
-            </button>
-          </form>
-        </div>
-      </div>
-    `;
-  }
-
-  return html;
-}
-
-function renderShell() {
+function renderShellHtml() {
   const email = state.session?.user?.email || "";
   let mainHtml = "";
   if (state.activeTab === "shopping") mainHtml = renderShoppingTab();
@@ -1268,369 +739,155 @@ function renderShell() {
       </div>
     </header>
     <main class="container">${mainHtml}</main>
-    ${renderModals()}
   `;
 }
 
-function bindEvents() {
-  // Login & config events
-  const loginForm = document.getElementById("login-form");
-  if (loginForm) {
-    loginForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const supabase = getSupabase();
-      if (!supabase) return;
-      const email = loginForm.querySelector('[name="email"]').value.trim();
-      const password = loginForm.querySelector('[name="password"]').value;
-      state.authError = "";
-      state.authSubmitting = true;
-      render();
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-      state.authSubmitting = false;
-      if (error) {
-        state.authError = "帳號或密碼錯誤，請再試一次。";
-        render();
-        return;
-      }
-      state.session = data.session;
-      await loadAllData();
-      render();
-    });
-  }
-
-  const configForm = document.getElementById("config-form");
-  if (configForm) {
-    configForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const url = configForm.querySelector('[name="url"]').value;
-      const anonKey = configForm.querySelector('[name="anonKey"]').value;
-      saveLocalConfig(url, anonKey);
-      showToast("已儲存連線設定");
-      render();
-    });
-  }
-
-  // Top nav
-  document.querySelectorAll("[data-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.activeTab = btn.dataset.tab;
-      render();
-    });
-  });
-
-  document.getElementById("btn-toggle-theme")?.addEventListener("click", () => {
-    state.theme = state.theme === "dark" ? "light" : "dark";
-    applyTheme(state.theme);
-    render();
-  });
-
-  document.getElementById("btn-refresh-data")?.addEventListener("click", async () => {
-    state.refreshing = true;
-    render();
-    try {
-      await loadAllData();
-      showToast("已重新同步最新資料");
-    } finally {
-      state.refreshing = false;
-      render();
-    }
-  });
-
-  document.getElementById("btn-logout")?.addEventListener("click", async () => {
-    const supabase = getSupabase();
-    if (supabase) await supabase.auth.signOut();
-    clearSignedUrlCache();
-    state.session = null;
-    state.items = [];
-    state.outletProducts = [];
-    state.outletChanges = [];
-    render();
-  });
-
-  // Composer inputs
-  document.getElementById("draft-title")?.addEventListener("input", (e) => {
-    state.draftTitle = e.target.value;
-  });
-  document.getElementById("draft-url")?.addEventListener("input", (e) => {
-    state.draftUrl = e.target.value;
-    clearTimeout(urlMetaTimer);
-    const val = e.target.value.trim();
-    if (val.startsWith("http://") || val.startsWith("https://")) {
-      urlMetaTimer = setTimeout(() => handleFetchUrlMeta(val), 450);
-    }
-  });
-  document.getElementById("draft-price")?.addEventListener("input", (e) => {
-    state.draftPriceJpy = e.target.value;
-  });
-  document.getElementById("draft-qty")?.addEventListener("input", (e) => {
-    state.draftQty = e.target.value;
-  });
-  document.getElementById("draft-trip")?.addEventListener("input", (e) => {
-    state.draftTrip = e.target.value;
-  });
-  document.getElementById("draft-note")?.addEventListener("input", (e) => {
-    state.draftNote = e.target.value;
-  });
-  document.getElementById("draft-file")?.addEventListener("change", (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    revokeDraftPreview();
-    state.draftImageFile = file;
-    state.draftImagePreview = URL.createObjectURL(file);
-    render();
-  });
-  document.getElementById("clear-draft-image")?.addEventListener("click", () => {
-    revokeDraftPreview();
-    state.draftImageFile = null;
-    state.draftImagePreview = "";
-    state.draftImageUrl = "";
-    render();
-  });
-
-  document.querySelectorAll("[data-pick-category]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.draftCategory = btn.dataset.pickCategory;
-      render();
-    });
-  });
-  document.querySelectorAll("[data-pick-owner]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.draftOwner = btn.dataset.pickOwner;
-      render();
-    });
-  });
-
-  document.getElementById("composer-form")?.addEventListener("submit", handleSaveDraft);
-
-  // Shopping filters (IME-safe partial DOM update)
-  const shopSearchEl = document.getElementById("shop-search");
-  if (shopSearchEl) {
-    let composing = false;
-    shopSearchEl.addEventListener("compositionstart", () => {
-      composing = true;
-    });
-    shopSearchEl.addEventListener("compositionend", (e) => {
-      composing = false;
-      state.shopSearch = e.target.value;
-      updateShoppingResults();
-    });
-    shopSearchEl.addEventListener("input", (e) => {
-      if (composing || e.isComposing) return;
-      state.shopSearch = e.target.value;
-      updateShoppingResults();
-    });
-  }
-  document.getElementById("shop-status-filter")?.addEventListener("change", (e) => {
-    state.shopStatusFilter = e.target.value;
-    render();
-  });
-  document.getElementById("shop-cat-filter")?.addEventListener("change", (e) => {
-    state.shopCategoryFilter = e.target.value;
-    render();
-  });
-  document.getElementById("shop-owner-filter")?.addEventListener("change", (e) => {
-    state.shopOwnerFilter = e.target.value;
-    render();
-  });
-  document.getElementById("shop-trip-filter")?.addEventListener("change", (e) => {
-    state.shopTripFilter = e.target.value;
-    render();
-  });
-
-  bindShoppingResultEvents();
-
-  // Outlet controls (IME-safe partial DOM update)
-  document.querySelectorAll("[data-outlet-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.outletMode = btn.dataset.outletMode;
-      render();
-    });
-  });
-  const outletSearchEl = document.getElementById("outlet-search");
-  if (outletSearchEl) {
-    let composing = false;
-    outletSearchEl.addEventListener("compositionstart", () => {
-      composing = true;
-    });
-    outletSearchEl.addEventListener("compositionend", (e) => {
-      composing = false;
-      state.outletSearch = e.target.value;
-      updateOutletResults();
-    });
-    outletSearchEl.addEventListener("input", (e) => {
-      if (composing || e.isComposing) return;
-      state.outletSearch = e.target.value;
-      updateOutletResults();
-    });
-  }
-  document.getElementById("outlet-brand")?.addEventListener("change", (e) => {
-    state.outletBrand = e.target.value;
-    render();
-  });
-  document.getElementById("outlet-type")?.addEventListener("change", (e) => {
-    state.outletType = e.target.value;
-    render();
-  });
-  document.getElementById("outlet-change-filter")?.addEventListener("change", (e) => {
-    state.outletChangeFilter = e.target.value;
-    render();
-  });
-  document.getElementById("outlet-sort")?.addEventListener("change", (e) => {
-    state.outletSort = e.target.value;
-    render();
-  });
-  document.getElementById("outlet-in-stock")?.addEventListener("change", (e) => {
-    state.outletOnlyInStock = e.target.checked;
-    render();
-  });
-  bindOutletResultEvents();
-
-  // Settings & backup
-  document.getElementById("settings-form")?.addEventListener("submit", handleSaveSettings);
-  document.getElementById("btn-export-zip")?.addEventListener("click", async () => {
-    const supabase = getSupabase();
-    if (!supabase) return;
-    state.backupBusy = true;
-    render();
-    try {
-      const count = await exportBackupZip(supabase, state.items, state.settings);
-      showToast(`已匯出 ${count} 筆商品與圖片至 ZIP 備份檔`);
-    } catch (err) {
-      showToast(`匯出失敗：${err.message || err}`, true);
-    } finally {
-      state.backupBusy = false;
-      render();
-    }
-  });
-  document.getElementById("btn-export-csv")?.addEventListener("click", () => {
-    exportShoppingCsv(state.items, Number(state.settings.jpy_rate) || 0.215);
-    showToast("已下載 CSV 檔案");
-  });
-  document.getElementById("input-import-zip")?.addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file || !state.session) return;
-    const supabase = getSupabase();
-    if (!supabase) return;
-    const overrideTrip = document.getElementById("import-trip-override")?.value || "";
-    state.backupBusy = true;
-    render();
-    try {
-      const count = await importBackupZip(supabase, file, state.session.user.id, overrideTrip);
-      await loadAllData();
-      showToast(`已成功還原 ${count} 筆商品與圖片`);
-    } catch (err) {
-      showToast(`還原失敗：${err.message || err}`, true);
-    } finally {
-      state.backupBusy = false;
-      render();
-    }
-  });
-
-  // Modals
-  document.getElementById("close-lightbox")?.addEventListener("click", () => {
-    state.lightbox = null;
-    render();
-  });
-  document.getElementById("lightbox-backdrop")?.addEventListener("click", (e) => {
-    if (e.target.id === "lightbox-backdrop") {
-      state.lightbox = null;
-      render();
-    }
-  });
-  document.getElementById("close-edit")?.addEventListener("click", () => {
-    revokeEditPreview();
-    state.editingItem = null;
-    render();
-  });
-  document.getElementById("edit-backdrop")?.addEventListener("click", (e) => {
-    if (e.target.id === "edit-backdrop") {
-      revokeEditPreview();
-      state.editingItem = null;
-      render();
-    }
-  });
-  document.getElementById("edit-file")?.addEventListener("change", (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    revokeEditPreview();
-    state.editImageFile = file;
-    state.editImagePreview = URL.createObjectURL(file);
-    state.removeEditImage = false;
-    render();
-  });
-  document.getElementById("remove-edit-img")?.addEventListener("click", () => {
-    revokeEditPreview();
-    state.editImageFile = null;
-    state.editImagePreview = "";
-    state.removeEditImage = true;
-    render();
-  });
-  document.getElementById("edit-form")?.addEventListener("submit", handleSaveEdit);
+function syncModalBodyLock() {
+  const hasModal = Boolean(state.lightbox || state.editingItem);
+  document.body.classList.toggle("modal-open", hasModal);
 }
 
-function renderOutletResultsHtml(products) {
-  if (products.length === 0) {
-    return `<div class="empty-state">目前尚無符合的 Outlet 商品資料（可調整篩選條件或確認爬蟲已同步）。</div>`;
+function renderModalRoot() {
+  const modalRoot = document.getElementById("modal-root");
+  if (!modalRoot) return;
+  modalRoot.innerHTML = state.session ? renderModals() : "";
+  syncModalBodyLock();
+}
+
+function renderMainShell() {
+  const shellRoot = document.getElementById("app-shell");
+  if (!shellRoot) {
+    render();
+    return;
   }
-  return `<div class="outlet-grid">${products.map(renderOutletCard).join("")}</div>`;
+  shellRoot.innerHTML = state.session ? renderShellHtml() : renderLoginScreen();
 }
 
-function bindShoppingResultEvents() {
-  const container = document.getElementById("shopping-results");
-  if (!container) return;
-  container.querySelectorAll('[data-action="toggle-bought"]').forEach((btn) => {
-    btn.addEventListener("click", () => handleToggleBought(btn.dataset.id));
-  });
-  container.querySelectorAll('[data-action="delete-item"]').forEach((btn) => {
-    btn.addEventListener("click", () => handleDeleteItem(btn.dataset.id));
-  });
-  container.querySelectorAll('[data-action="edit-item"]').forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const item = state.items.find((i) => i.id === btn.dataset.id);
-      if (item) openEditModal(item);
-    });
-  });
-  container.querySelectorAll('[data-action="lightbox"]').forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const item = state.items.find((i) => i.id === btn.dataset.id);
-      if (!item) return;
-      state.lightbox = {
-        src: getItemImageSrc(item),
-        title: item.title,
-        note: item.note,
-        url: item.product_url,
-      };
-      render();
-    });
-  });
+function render() {
+  const root = document.getElementById("app");
+  if (!root) return;
+  if (state.loading) {
+    root.innerHTML = `<div class="boot-screen"><p>載入日本購物清單中...</p></div>`;
+    syncModalBodyLock();
+    return;
+  }
+  root.innerHTML = `
+    <div id="app-shell">${state.session ? renderShellHtml() : renderLoginScreen()}</div>
+    <div id="modal-root">${state.session ? renderModals() : ""}</div>
+  `;
+  syncModalBodyLock();
+  bindGlobalEventsOnce();
 }
 
-function bindOutletResultEvents() {
-  const container = document.getElementById("outlet-results");
-  if (!container) return;
-  container.querySelectorAll('[data-action="add-outlet"]').forEach((btn) => {
-    btn.addEventListener("click", () => handleAddOutletToList(btn.dataset.urlKey));
-  });
-  container.querySelectorAll('[data-action="outlet-lightbox"]').forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const prod = state.outletProducts.find((p) => p.url_key === btn.dataset.urlKey);
-      if (!prod) return;
-      state.lightbox = {
-        src: safeExternalUrl(prod.image_url),
-        title: `${prod.brand}｜${prod.name}`,
-        note: `${prod.sale_price_str || formatJpy(prod.sale_price)} · ${prod.stock_status}`,
-        url: prod.url,
-      };
-      render();
-    });
-  });
+function updateShoppingSummary() {
+  const el = document.getElementById("shopping-summary");
+  if (el) el.innerHTML = renderShoppingSummaryHtml();
 }
 
 function updateShoppingResults() {
   const container = document.getElementById("shopping-results");
   if (!container) return;
   container.innerHTML = renderShoppingResultsHtml(getFilteredShoppingItems());
-  bindShoppingResultEvents();
+}
+
+function updateShoppingFilterSelects() {
+  const catSel = document.getElementById("shop-cat-filter");
+  if (catSel) {
+    const allCats = getAllCategories();
+    catSel.innerHTML = [
+      `<option value="all" ${state.shopCategoryFilter === "all" ? "selected" : ""}>全部分類</option>`,
+      ...allCats.map(
+        (c) => `<option value="${escapeHtml(c)}" ${state.shopCategoryFilter === c ? "selected" : ""}>${escapeHtml(c)}</option>`
+      ),
+    ].join("");
+  }
+  const ownerSel = document.getElementById("shop-owner-filter");
+  if (ownerSel) {
+    const allOwners = getAllOwners();
+    ownerSel.innerHTML = [
+      `<option value="all" ${state.shopOwnerFilter === "all" ? "selected" : ""}>所有人</option>`,
+      ...allOwners.map(
+        (o) => `<option value="${escapeHtml(o)}" ${state.shopOwnerFilter === o ? "selected" : ""}>${escapeHtml(o)}</option>`
+      ),
+    ].join("");
+  }
+  const tripSel = document.getElementById("shop-trip-filter");
+  if (tripSel) {
+    const allTrips = getAllTrips();
+    tripSel.innerHTML = [
+      `<option value="all" ${state.shopTripFilter === "all" ? "selected" : ""}>全部旅程</option>`,
+      ...allTrips.map(
+        (t) => `<option value="${escapeHtml(t)}" ${state.shopTripFilter === t ? "selected" : ""}>${escapeHtml(t)}</option>`
+      ),
+    ].join("");
+  }
+}
+
+function updateShoppingComposerPickers() {
+  const catPicker = document.getElementById("composer-category-picker");
+  if (catPicker) {
+    catPicker.innerHTML = state.settings.categories
+      .map(
+        (cat) => `
+          <button
+            type="button"
+            class="tag-option"
+            data-pick-category="${escapeHtml(cat)}"
+            aria-pressed="${state.draftCategory === cat ? "true" : "false"}"
+          >${escapeHtml(cat)}</button>
+        `
+      )
+      .join("");
+  }
+  const ownerPicker = document.getElementById("composer-owner-picker");
+  if (ownerPicker) {
+    ownerPicker.innerHTML = state.settings.owners
+      .map(
+        (owner) => `
+          <button
+            type="button"
+            class="tag-option"
+            data-pick-owner="${escapeHtml(owner)}"
+            aria-pressed="${state.draftOwner === owner ? "true" : "false"}"
+          >${escapeHtml(owner)}</button>
+        `
+      )
+      .join("");
+  }
+}
+
+function updateComposerMediaRow() {
+  const el = document.getElementById("composer-media-row");
+  if (el) el.innerHTML = renderShoppingComposerMediaHtml();
+}
+
+function updateDraftTwdHint() {
+  const el = document.getElementById("draft-twd-hint");
+  if (el) el.textContent = renderDraftTwdHintText();
+}
+
+function syncDraftSubmitBtn() {
+  const btn = document.getElementById("btn-save-draft");
+  if (!btn) return;
+  btn.disabled = state.savingDraft;
+  btn.textContent = state.savingDraft ? "儲存中..." : "＋ 加入清單";
+}
+
+function clearComposerInputsDom() {
+  const ids = ["draft-title", "draft-url", "draft-price", "draft-note"];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  }
+  const qtyEl = document.getElementById("draft-qty");
+  if (qtyEl) qtyEl.value = "1";
+  const fileEl = document.getElementById("draft-file");
+  if (fileEl) fileEl.value = "";
+}
+
+function updateEditMediaRow() {
+  const el = document.getElementById("edit-media-row");
+  if (el) el.innerHTML = renderEditMediaRowHtml();
 }
 
 function updateOutletResults() {
@@ -1640,21 +897,444 @@ function updateOutletResults() {
   container.innerHTML = renderOutletResultsHtml(products);
   const tabBtn = document.getElementById("outlet-products-tab-btn");
   if (tabBtn) tabBtn.textContent = `商品牆 (${products.length})`;
-  bindOutletResultEvents();
 }
 
-function render() {
+async function handleExportZip() {
+  const supabase = getSupabase();
+  if (!supabase || state.backupBusy) return;
+  state.backupBusy = true;
+  state.backupStatusText = "準備匯出...";
+  renderMainShell();
+  try {
+    const count = await exportBackupZip(supabase, state.items, state.settings, ({ done, total }) => {
+      state.backupStatusText = `匯出中 (${done}/${total})...`;
+      const btn = document.getElementById("btn-export-zip");
+      if (btn) btn.textContent = state.backupStatusText;
+    });
+    showToast(`已匯出 ${count} 筆商品與圖片至 ZIP 備份檔`);
+  } catch (err) {
+    showToast(`匯出失敗：${err.message || err}`, true);
+  } finally {
+    state.backupBusy = false;
+    state.backupStatusText = "";
+    renderMainShell();
+  }
+}
+
+async function handleImportZip(file) {
+  if (!file || !state.session || state.backupBusy) return;
+  const supabase = getSupabase();
+  if (!supabase) return;
+  const overrideTrip = document.getElementById("import-trip-override")?.value || "";
+  state.backupBusy = true;
+  state.backupStatusText = "讀取備份檔...";
+  renderMainShell();
+  try {
+    const count = await importBackupZip(
+      supabase,
+      file,
+      state.session.user.id,
+      overrideTrip,
+      ({ done, total }) => {
+        state.backupStatusText = `還原中 (${done}/${total})...`;
+        const lbl = document.querySelector('label[for="input-import-zip"]');
+        if (lbl) lbl.textContent = state.backupStatusText;
+      }
+    );
+    state.settingsDirty = false;
+    await loadAllData();
+    showToast(`已成功還原 ${count} 筆商品與圖片`);
+  } catch (err) {
+    showToast(`還原失敗：${err.message || err}`, true);
+  } finally {
+    state.backupBusy = false;
+    state.backupStatusText = "";
+    renderMainShell();
+  }
+}
+
+function bindGlobalEventsOnce() {
+  if (eventsBound) return;
   const root = document.getElementById("app");
   if (!root) return;
-  if (state.loading) {
-    root.innerHTML = `<div class="boot-screen"><p>載入中...</p></div>`;
-    return;
-  }
-  root.innerHTML = state.session ? renderShell() : renderLoginScreen();
-  bindEvents();
+  eventsBound = true;
+
+  root.addEventListener("click", async (e) => {
+    const target = e.target.closest("button, [data-action]");
+    if (!target) {
+      if (e.target.id === "lightbox-backdrop") {
+        state.lightbox = null;
+        renderModalRoot();
+      } else if (e.target.id === "edit-backdrop") {
+        closeEditModal();
+      }
+      return;
+    }
+
+    if (target.dataset.tab) {
+      if (state.activeTab !== target.dataset.tab) {
+        state.activeTab = target.dataset.tab;
+        if (state.activeTab === "settings") {
+          syncSettingsDraftFromState(false);
+        }
+        renderMainShell();
+      }
+      return;
+    }
+
+    if (target.id === "btn-toggle-theme") {
+      state.theme = state.theme === "dark" ? "light" : "dark";
+      applyTheme(state.theme);
+      target.textContent = state.session
+        ? state.theme === "dark"
+          ? "淺色"
+          : "深色"
+        : state.theme === "dark"
+        ? "淺色模式"
+        : "深色模式";
+      return;
+    }
+
+    if (target.id === "btn-refresh-data") {
+      state.refreshing = true;
+      target.disabled = true;
+      target.textContent = "同步中...";
+      try {
+        await loadAllData();
+        showToast("已重新同步最新資料");
+      } finally {
+        state.refreshing = false;
+        renderMainShell();
+      }
+      return;
+    }
+
+    if (target.id === "btn-logout") {
+      teardownRealtime();
+      const supabase = getSupabase();
+      if (supabase) await supabase.auth.signOut();
+      clearSignedUrlCache();
+      resetSessionState();
+      render();
+      return;
+    }
+
+    if (target.id === "clear-draft-image") {
+      revokeDraftPreview();
+      state.draftImageFile = null;
+      state.draftImagePreview = "";
+      state.draftImageUrl = "";
+      const fileEl = document.getElementById("draft-file");
+      if (fileEl) fileEl.value = "";
+      updateComposerMediaRow();
+      return;
+    }
+
+    if (target.dataset.pickCategory) {
+      state.draftCategory = target.dataset.pickCategory;
+      document.querySelectorAll("[data-pick-category]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", btn.dataset.pickCategory === state.draftCategory ? "true" : "false");
+      });
+      return;
+    }
+
+    if (target.dataset.pickOwner) {
+      state.draftOwner = target.dataset.pickOwner;
+      document.querySelectorAll("[data-pick-owner]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", btn.dataset.pickOwner === state.draftOwner ? "true" : "false");
+      });
+      return;
+    }
+
+    if (target.dataset.outletMode) {
+      state.outletMode = target.dataset.outletMode;
+      renderMainShell();
+      return;
+    }
+
+    if (target.dataset.tagRemove) {
+      removeTagFromGroup(target.dataset.tagRemove, target.dataset.tagValue);
+      return;
+    }
+
+    if (target.dataset.tagAdd) {
+      const group = target.dataset.tagAdd;
+      const inputEl = document.getElementById(`tag-input-${group}`);
+      if (inputEl) {
+        addTagsToGroup(group, inputEl.value);
+        inputEl.focus();
+      }
+      return;
+    }
+
+    if (target.dataset.tagReset) {
+      resetTagGroup(target.dataset.tagReset);
+      return;
+    }
+
+    if (target.id === "btn-export-zip") {
+      handleExportZip();
+      return;
+    }
+
+    if (target.id === "btn-export-csv") {
+      exportShoppingCsv(state.items, Number(state.settings.jpy_rate) || 0.215);
+      showToast("已下載 CSV 檔案");
+      return;
+    }
+
+    if (target.id === "close-lightbox") {
+      state.lightbox = null;
+      renderModalRoot();
+      return;
+    }
+
+    if (target.id === "close-edit") {
+      closeEditModal();
+      return;
+    }
+
+    if (target.id === "remove-edit-img") {
+      revokeEditPreview();
+      state.editImageFile = null;
+      state.editImagePreview = "";
+      state.removeEditImage = true;
+      updateEditMediaRow();
+      return;
+    }
+
+    const action = target.dataset.action;
+    if (action === "toggle-bought") {
+      handleToggleBought(target.dataset.id);
+      return;
+    }
+    if (action === "delete-item") {
+      handleDeleteItem(target.dataset.id);
+      return;
+    }
+    if (action === "edit-item") {
+      const item = state.items.find((i) => i.id === target.dataset.id);
+      if (item) openEditModal(item);
+      return;
+    }
+    if (action === "lightbox") {
+      const item = state.items.find((i) => i.id === target.dataset.id);
+      if (item) openItemLightbox(item);
+      return;
+    }
+    if (action === "add-outlet") {
+      handleAddOutletToList(target.dataset.urlKey);
+      return;
+    }
+    if (action === "outlet-lightbox") {
+      const prod = state.outletProducts.find((p) => p.url_key === target.dataset.urlKey);
+      if (!prod) return;
+      state.lightbox = {
+        src: safeExternalUrl(prod.image_url),
+        title: `${prod.brand}｜${prod.name}`,
+        note: `${prod.sale_price_str || ""} · ${prod.stock_status}`,
+        url: prod.url,
+      };
+      renderModalRoot();
+    }
+  });
+
+  root.addEventListener("submit", async (e) => {
+    const form = e.target;
+    if (form.id === "login-form") {
+      e.preventDefault();
+      const supabase = getSupabase();
+      if (!supabase) return;
+      const email = form.querySelector('[name="email"]').value.trim();
+      const password = form.querySelector('[name="password"]').value;
+      state.authError = "";
+      state.authSubmitting = true;
+      renderMainShell();
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      state.authSubmitting = false;
+      if (error) {
+        state.authError = "帳號或密碼錯誤，請再試一次。";
+        renderMainShell();
+        return;
+      }
+      state.session = data.session;
+      await loadAllData();
+      setupRealtime();
+      render();
+      return;
+    }
+
+    if (form.id === "config-form") {
+      e.preventDefault();
+      const url = form.querySelector('[name="url"]').value;
+      const anonKey = form.querySelector('[name="anonKey"]').value;
+      saveLocalConfig(url, anonKey);
+      showToast("已儲存連線設定");
+      renderMainShell();
+      return;
+    }
+
+    if (form.id === "composer-form") {
+      handleSaveDraft(e);
+      return;
+    }
+
+    if (form.id === "edit-form") {
+      handleSaveEdit(e);
+      return;
+    }
+
+    if (form.id === "settings-form") {
+      handleSaveSettings(e);
+    }
+  });
+
+  root.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.dataset?.tagInput) {
+      e.preventDefault();
+      addTagsToGroup(e.target.dataset.tagInput, e.target.value);
+    }
+  });
+
+  root.addEventListener("compositionstart", (e) => {
+    if (e.target.id === "shop-search" || e.target.id === "outlet-search") {
+      e.target.dataset.composing = "1";
+    }
+  });
+
+  root.addEventListener("compositionend", (e) => {
+    if (e.target.id === "shop-search") {
+      delete e.target.dataset.composing;
+      state.shopSearch = e.target.value;
+      updateShoppingResults();
+    } else if (e.target.id === "outlet-search") {
+      delete e.target.dataset.composing;
+      state.outletSearch = e.target.value;
+      updateOutletResults();
+    }
+  });
+
+  root.addEventListener("input", (e) => {
+    const el = e.target;
+    if (el.id === "draft-title") {
+      state.draftTitle = el.value;
+    } else if (el.id === "draft-url") {
+      state.draftUrl = el.value;
+      clearTimeout(urlMetaTimer);
+      const val = el.value.trim();
+      if (val.startsWith("http://") || val.startsWith("https://")) {
+        urlMetaTimer = setTimeout(() => handleFetchUrlMeta(val), 450);
+      }
+    } else if (el.id === "draft-price") {
+      state.draftPriceJpy = el.value;
+      updateDraftTwdHint();
+    } else if (el.id === "draft-qty") {
+      state.draftQty = el.value;
+      updateDraftTwdHint();
+    } else if (el.id === "draft-trip") {
+      state.draftTrip = el.value;
+    } else if (el.id === "draft-note") {
+      state.draftNote = el.value;
+    } else if (el.id === "shop-search") {
+      if (el.dataset.composing === "1" || e.isComposing) return;
+      state.shopSearch = el.value;
+      updateShoppingResults();
+    } else if (el.id === "outlet-search") {
+      if (el.dataset.composing === "1" || e.isComposing) return;
+      state.outletSearch = el.value;
+      updateOutletResults();
+    } else if (el.id === "set-rate") {
+      state.settingsDraftRate = el.value;
+      state.settingsDirty = true;
+    } else if (el.id === "set-trip") {
+      state.settingsDraftTrip = el.value;
+      state.settingsDirty = true;
+    } else if (el.dataset?.tagInput === "owners") {
+      state.settingsOwnerInput = el.value;
+      state.settingsDirty = true;
+    } else if (el.dataset?.tagInput === "categories") {
+      state.settingsCategoryInput = el.value;
+      state.settingsDirty = true;
+    } else if (el.closest("#edit-form") && state.editingDraft && el.name) {
+      state.editingDraft[el.name] = el.value;
+    }
+  });
+
+  root.addEventListener("change", (e) => {
+    const el = e.target;
+    if (el.id === "draft-file") {
+      const file = el.files?.[0];
+      if (!file) return;
+      revokeDraftPreview();
+      state.draftImageFile = file;
+      state.draftImagePreview = URL.createObjectURL(file);
+      updateComposerMediaRow();
+    } else if (el.id === "edit-file") {
+      const file = el.files?.[0];
+      if (!file) return;
+      revokeEditPreview();
+      state.editImageFile = file;
+      state.editImagePreview = URL.createObjectURL(file);
+      state.removeEditImage = false;
+      updateEditMediaRow();
+    } else if (el.id === "input-import-zip") {
+      const file = el.files?.[0];
+      el.value = "";
+      if (file) handleImportZip(file);
+    } else if (el.id === "shop-status-filter") {
+      state.shopStatusFilter = el.value;
+      updateShoppingResults();
+    } else if (el.id === "shop-cat-filter") {
+      state.shopCategoryFilter = el.value;
+      updateShoppingResults();
+    } else if (el.id === "shop-owner-filter") {
+      state.shopOwnerFilter = el.value;
+      updateShoppingResults();
+    } else if (el.id === "shop-trip-filter") {
+      state.shopTripFilter = el.value;
+      updateShoppingResults();
+    } else if (el.id === "outlet-brand") {
+      state.outletBrand = el.value;
+      updateOutletResults();
+    } else if (el.id === "outlet-type") {
+      state.outletType = el.value;
+      updateOutletResults();
+    } else if (el.id === "outlet-change-filter") {
+      state.outletChangeFilter = el.value;
+      updateOutletResults();
+    } else if (el.id === "outlet-sort") {
+      state.outletSort = el.value;
+      updateOutletResults();
+    } else if (el.id === "outlet-in-stock") {
+      state.outletOnlyInStock = el.checked;
+      updateOutletResults();
+    } else if (el.closest("#edit-form") && state.editingDraft && el.name) {
+      state.editingDraft[el.name] = el.value;
+    }
+  });
+
+  // <details> toggle does not bubble, so capture phase is required.
+  root.addEventListener(
+    "toggle",
+    (e) => {
+      if (e.target.id === "composer-extra") {
+        state.draftExtraOpen = Boolean(e.target.open);
+      }
+    },
+    true
+  );
 }
 
-// Allow Ctrl+V image paste anywhere when signed in on shopping tab
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (state.lightbox) {
+    state.lightbox = null;
+    renderModalRoot();
+  } else if (state.editingItem && !state.savingEdit) {
+    closeEditModal();
+  }
+});
+
 window.addEventListener("paste", (e) => {
   if (!state.session || state.activeTab !== "shopping" || state.editingItem || state.lightbox) return;
   const imgFile = extractClipboardImage(e);
@@ -1663,11 +1343,25 @@ window.addEventListener("paste", (e) => {
   state.draftImageFile = imgFile;
   state.draftImagePreview = URL.createObjectURL(imgFile);
   showToast("已貼上剪貼簿圖片，按「＋ 加入清單」即可儲存");
-  render();
+  updateComposerMediaRow();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !state.session) return;
+  const stale = Date.now() - state.lastSyncAt > 30_000;
+  const hasExpiredImg = state.items.some((i) => i.image_path && !getCachedSignedImageUrl(i.image_path));
+  if (stale || hasExpiredImg) {
+    refreshShoppingAndSettingsSilently().catch(() => {});
+  }
 });
 
 async function bootstrap() {
-  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+  if (
+    "serviceWorker" in navigator &&
+    (location.protocol === "https:" ||
+      location.hostname === "localhost" ||
+      location.hostname === "127.0.0.1")
+  ) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 
@@ -1682,6 +1376,7 @@ async function bootstrap() {
   state.session = data?.session || null;
   if (state.session) {
     await loadAllData();
+    setupRealtime();
   }
   state.loading = false;
   render();
@@ -1691,8 +1386,14 @@ async function bootstrap() {
     const nextId = session?.user?.id || null;
     state.session = session;
     if (nextId && nextId !== prevId) {
-      loadAllData().then(render);
+      loadAllData().then(() => {
+        setupRealtime();
+        render();
+      });
     } else if (!nextId && prevId) {
+      teardownRealtime();
+      clearSignedUrlCache();
+      resetSessionState();
       render();
     }
   });

@@ -98,6 +98,25 @@ class SupabaseUploaderTests(unittest.TestCase):
             "https://cdn.example.com/bag-1.jpg",
         )
 
+    def test_fetch_active_keys_paginates_beyond_1000_rows(self):
+        session = MagicMock()
+        page1 = MagicMock()
+        page1.json.return_value = [{"url_key": f"https://example.com/p/{i}"} for i in range(1000)]
+        page2 = MagicMock()
+        page2.json.return_value = [{"url_key": "https://example.com/p/1000"}]
+        session.get.side_effect = [page1, page2]
+
+        uploader = SupabaseUploader(
+            supabase_url="https://demo.supabase.co",
+            service_role_key="service-secret",
+            session=session,
+        )
+        keys = uploader._fetch_active_keys(session, "Coach")
+        self.assertEqual(len(keys), 1001)
+        self.assertEqual(session.get.call_count, 2)
+        self.assertEqual(session.get.call_args_list[0].kwargs["params"]["offset"], "0")
+        self.assertEqual(session.get.call_args_list[1].kwargs["params"]["offset"], "1000")
+
 
 if __name__ == "__main__":
     unittest.main()

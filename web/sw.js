@@ -1,10 +1,21 @@
-const CACHE_NAME = "jp-shop-shell-v4";
+const CACHE_NAME = "jp-shop-shell-v5";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./css/styles.css",
   "./icon.svg",
   "./manifest.webmanifest",
+  "./js/app.js",
+  "./js/backup.js",
+  "./js/constants.js",
+  "./js/imageUtils.js",
+  "./js/state.js",
+  "./js/supabaseClient.js",
+  "./js/utils.js",
+  "./js/views/modalsView.js",
+  "./js/views/outletView.js",
+  "./js/views/settingsView.js",
+  "./js/views/shoppingView.js",
 ];
 
 self.addEventListener("install", (event) => {

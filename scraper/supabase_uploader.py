@@ -13,6 +13,7 @@ logger = get_logger("supabase_uploader")
 
 BATCH_SIZE = 100
 DEACTIVATE_CHUNK_SIZE = 40
+FETCH_PAGE_SIZE = 1000
 
 
 def _chunked(items: list, size: int) -> Iterable[list]:
@@ -94,17 +95,33 @@ class SupabaseUploader:
 
     def _fetch_active_keys(self, session: requests.Session, brand_label: str) -> set[str]:
         endpoint = f"{self.supabase_url}/rest/v1/jp_outlet_products"
-        resp = session.get(
-            endpoint,
-            headers=self._headers(),
-            params={"brand": f"eq.{brand_label}", "is_active": "eq.true", "select": "url_key"},
-            timeout=20,
-        )
-        resp.raise_for_status()
-        rows = resp.json()
-        if not isinstance(rows, list):
-            return set()
-        return {str(r["url_key"]) for r in rows if isinstance(r, dict) and r.get("url_key")}
+        keys: set[str] = set()
+        offset = 0
+        while True:
+            resp = session.get(
+                endpoint,
+                headers=self._headers(),
+                params={
+                    "brand": f"eq.{brand_label}",
+                    "is_active": "eq.true",
+                    "select": "url_key",
+                    "order": "url_key.asc",
+                    "limit": str(FETCH_PAGE_SIZE),
+                    "offset": str(offset),
+                },
+                timeout=20,
+            )
+            resp.raise_for_status()
+            rows = resp.json()
+            if not isinstance(rows, list) or not rows:
+                break
+            for r in rows:
+                if isinstance(r, dict) and r.get("url_key"):
+                    keys.add(str(r["url_key"]))
+            if len(rows) < FETCH_PAGE_SIZE:
+                break
+            offset += FETCH_PAGE_SIZE
+        return keys
 
     def _deactivate_stale_products(
         self, session: requests.Session, stale_keys: list[str]

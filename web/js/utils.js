@@ -1,0 +1,69 @@
+export function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+export function safeExternalUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
+export function canonicalizeProductUrl(raw) {
+  const clean = safeExternalUrl(raw);
+  if (!clean) return "";
+  try {
+    const u = new URL(clean);
+    const path = u.pathname.replace(/\/+$/, "") || "/";
+    return `${u.protocol}//${u.hostname.toLowerCase()}${path}`;
+  } catch {
+    return clean;
+  }
+}
+
+export function formatJpy(amount) {
+  if (typeof amount !== "number" || Number.isNaN(amount)) return "";
+  return `¥${Math.round(amount).toLocaleString("en-US")}`;
+}
+
+export function formatTwd(jpyAmount, jpyRate = 0.215) {
+  if (typeof jpyAmount !== "number" || Number.isNaN(jpyAmount)) return "";
+  const rate = Number(jpyRate) || 0.215;
+  return `NT$${Math.round(jpyAmount * rate).toLocaleString("en-US")}`;
+}
+
+export function showToast(message, isError = false) {
+  const container = document.getElementById("toast-container");
+  if (!container) return;
+  const el = document.createElement("div");
+  el.className = isError ? "toast toast-error" : "toast";
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+export async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const count = Math.max(1, Math.min(limit, items.length || 1));
+
+  async function runWorker() {
+    while (nextIdx < items.length) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: count }, () => runWorker()));
+  return results;
+}

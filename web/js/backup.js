@@ -1,5 +1,9 @@
 import JSZip from "https://esm.sh/jszip@3.10.1";
 import { STORAGE_BUCKET } from "./supabaseClient.js";
+import { runWithConcurrency } from "./utils.js";
+
+const TRANSFER_CONCURRENCY = 4;
+const INSERT_BATCH_SIZE = 50;
 
 function triggerDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -20,12 +24,15 @@ function todayStamp() {
   return `${y}-${m}-${d}`;
 }
 
-export async function exportBackupZip(supabase, items, settings) {
+export async function exportBackupZip(supabase, items, settings, onProgress = null) {
   const zip = new JSZip();
   const imagesFolder = zip.folder("images");
-  const exportedItems = [];
+  const total = items.length;
+  let done = 0;
 
-  for (const item of items) {
+  onProgress?.({ phase: "export", done: 0, total });
+
+  const exportedItems = await runWithConcurrency(items, TRANSFER_CONCURRENCY, async (item) => {
     let zipImageName = "";
     if (item.image_path) {
       const { data, error } = await supabase.storage
@@ -37,7 +44,9 @@ export async function exportBackupZip(supabase, items, settings) {
         zipImageName = `images/${safeName}`;
       }
     }
-    exportedItems.push({
+    done += 1;
+    onProgress?.({ phase: "export", done, total });
+    return {
       trip_name: item.trip_name,
       title: item.title,
       image_zip_file: zipImageName,
@@ -51,8 +60,8 @@ export async function exportBackupZip(supabase, items, settings) {
       is_bought: Boolean(item.is_bought),
       bought_at: item.bought_at || null,
       created_at: item.created_at || null,
-    });
-  }
+    };
+  });
 
   zip.file(
     "shopping_items.json",
@@ -65,7 +74,7 @@ export async function exportBackupZip(supabase, items, settings) {
   return exportedItems.length;
 }
 
-export async function importBackupZip(supabase, file, userId, overrideTripName = "") {
+export async function importBackupZip(supabase, file, userId, overrideTripName = "", onProgress = null) {
   const zip = await JSZip.loadAsync(file);
   const itemsEntry = zip.file("shopping_items.json");
   if (!itemsEntry) {
@@ -78,8 +87,11 @@ export async function importBackupZip(supabase, file, userId, overrideTripName =
     throw new Error("shopping_items.json 格式不正確");
   }
 
-  let restoredCount = 0;
-  for (const row of rawItems) {
+  const total = rawItems.length;
+  let done = 0;
+  onProgress?.({ phase: "import", done: 0, total });
+
+  const payloads = await runWithConcurrency(rawItems, TRANSFER_CONCURRENCY, async (row) => {
     let uploadedPath = "";
     if (row.image_zip_file) {
       const imgFile = zip.file(row.image_zip_file);
@@ -97,7 +109,10 @@ export async function importBackupZip(supabase, file, userId, overrideTripName =
       }
     }
 
-    const insertPayload = {
+    done += 1;
+    onProgress?.({ phase: "import", done, total });
+
+    return {
       trip_name: overrideTripName.trim() || row.trip_name || "2026 日本行",
       title: row.title || "未命名商品",
       image_path: uploadedPath,
@@ -112,10 +127,12 @@ export async function importBackupZip(supabase, file, userId, overrideTripName =
       bought_at: row.is_bought ? (row.bought_at || new Date().toISOString()) : null,
       created_by: userId,
     };
+  });
 
-    const { error: insErr } = await supabase.from("jp_shopping_items").insert(insertPayload);
+  for (let i = 0; i < payloads.length; i += INSERT_BATCH_SIZE) {
+    const chunk = payloads.slice(i, i + INSERT_BATCH_SIZE);
+    const { error: insErr } = await supabase.from("jp_shopping_items").insert(chunk);
     if (insErr) throw insErr;
-    restoredCount += 1;
   }
 
   const settingsEntry = zip.file("settings.json");
@@ -133,7 +150,7 @@ export async function importBackupZip(supabase, file, userId, overrideTripName =
     }
   }
 
-  return restoredCount;
+  return payloads.length;
 }
 
 function csvCell(value) {

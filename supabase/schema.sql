@@ -80,7 +80,7 @@ create table if not exists public.jp_app_settings (
 insert into public.jp_app_settings (key, value)
 values (
     'app_config',
-    '{"jpy_rate": 0.215, "active_trip": "2026 日本行", "owners": ["我", "旅伴"]}'::jsonb
+    '{"jpy_rate": 0.215, "active_trip": "2026 日本行", "owners": ["我", "旅伴"], "categories": ["藥妝", "唐吉訶德", "零食超商", "電器", "伴手禮", "Outlet/服飾", "其他"]}'::jsonb
 )
 on conflict (key) do nothing;
 
@@ -209,3 +209,22 @@ create policy "auth_delete_jp_images"
     for delete
     to authenticated
     using (bucket_id = 'jp-shopping-images');
+
+-- ============================================================================
+-- Realtime 即時同步（選用：讓旅伴新增/打勾時畫面自動更新）
+-- ============================================================================
+
+do $$
+begin
+    if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+        begin
+            alter publication supabase_realtime add table public.jp_shopping_items;
+        exception when duplicate_object then null;
+        end;
+        begin
+            alter publication supabase_realtime add table public.jp_app_settings;
+        exception when duplicate_object then null;
+        end;
+    end if;
+end
+$$;

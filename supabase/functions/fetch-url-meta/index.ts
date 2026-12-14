@@ -38,8 +38,14 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (m, dec) => {
+      const cp = Number(dec);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (m, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    })
     .trim();
 }
 
@@ -105,6 +111,63 @@ function resolveAbsoluteUrl(candidate: string, baseUrl: string): string {
   }
 }
 
+const MAX_HTML_BYTES = 250_000;
+const MAX_REDIRECTS = 5;
+
+async function readHtmlWithLimit(resp: Response, maxBytes = MAX_HTML_BYTES): Promise<string> {
+  if (!resp.body) {
+    return (await resp.text()).slice(0, maxBytes);
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let total = 0;
+  let out = "";
+  try {
+    while (total < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done || !value) break;
+      const remaining = maxBytes - total;
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      total += slice.byteLength;
+      out += decoder.decode(slice, { stream: true });
+      if (value.byteLength >= remaining) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+    out += decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+  return out;
+}
+
+async function fetchWithSsrfGuard(initialUrl: URL, signal: AbortSignal): Promise<{ resp: Response; finalUrl: string } | null> {
+  let current = initialUrl;
+  const headers = {
+    "User-Agent":
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "ja,zh-TW;q=0.9,en;q=0.8",
+  };
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    if (!["http:", "https:"].includes(current.protocol) || isBlockedHostname(current.hostname)) {
+      return null;
+    }
+    const resp = await fetch(current.toString(), { signal, redirect: "manual", headers });
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get("location");
+      await resp.body?.cancel().catch(() => {});
+      if (!loc) return null;
+      current = new URL(loc, current);
+      continue;
+    }
+    return { resp, finalUrl: resp.url || current.toString() };
+  }
+  return null;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -151,30 +214,26 @@ Deno.serve(async (req) => {
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 6500);
-    const resp = await fetch(parsedUrl.toString(), {
-      signal: controller.signal,
-      redirect: "follow",
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "ja,zh-TW;q=0.9,en;q=0.8",
-      },
-    });
+    const fetched = await fetchWithSsrfGuard(parsedUrl, controller.signal);
     clearTimeout(timeoutId);
 
+    if (!fetched) {
+      return jsonResponse({ ok: false, title: "", image_url: "", price_jpy: null, site_name: parsedUrl.hostname });
+    }
+    const { resp, finalUrl } = fetched;
+
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
       return jsonResponse({ ok: false, title: "", image_url: "", price_jpy: null, site_name: parsedUrl.hostname });
     }
 
     const contentType = resp.headers.get("content-type") ?? "";
     if (!contentType.includes("text/html") && !contentType.includes("application/xhtml")) {
+      await resp.body?.cancel().catch(() => {});
       return jsonResponse({ ok: false, title: "", image_url: "", price_jpy: null, site_name: parsedUrl.hostname });
     }
 
-    // Read up to ~250KB so huge pages don't consume memory.
-    const rawHtml = (await resp.text()).slice(0, 250000);
-    const finalUrl = resp.url || parsedUrl.toString();
+    const rawHtml = await readHtmlWithLimit(resp, MAX_HTML_BYTES);
 
     const title =
       extractMetaContent(rawHtml, ["og:title", "twitter:title"]) || extractTitleTag(rawHtml);
