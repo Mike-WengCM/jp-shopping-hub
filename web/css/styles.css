@@ -29,7 +29,7 @@
   --danger-hover: #fbe4e1;
   --info-border: #c9d9ee;
   --success-border: #b6dfc2;
-  --outlet-img-bg: #ffffff;
+  --outlet-img-bg: #f6f6f6;
   color-scheme: light;
 }
 
@@ -56,7 +56,7 @@
   --danger-hover: #422422;
   --info-border: #2c4666;
   --success-border: #24573a;
-  --outlet-img-bg: #f8f7f4;
+  --outlet-img-bg: #f6f6f6;
   color-scheme: dark;
 }
 
@@ -727,22 +727,38 @@ a:hover {
 }
 
 .outlet-img-btn {
+  position: relative;
   border: none;
   border-bottom: 1px solid var(--border);
   padding: 0;
   background: var(--outlet-img-bg);
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 1 / 1;
   width: 100%;
   overflow: hidden;
-  display: grid;
-  place-items: center;
+  display: block;
 }
 
 .outlet-img-btn img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
-  padding: 8px;
+  object-position: center bottom;
+  padding: 6px;
+}
+
+.outlet-img-btn.is-slg img {
+  object-fit: cover;
+  object-position: center bottom;
+  padding: 0;
+}
+
+.outlet-img-btn .thumb-placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
 }
 
 .outlet-body {

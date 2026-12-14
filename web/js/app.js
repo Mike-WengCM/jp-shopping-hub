@@ -879,6 +879,7 @@ function renderOutletCard(prod) {
   const imgUrl = safeExternalUrl(prod.image_url);
   const extUrl = safeExternalUrl(prod.url);
   const isOut = prod.stock_status !== "有庫存";
+  const isSlg = /slg|wallet/i.test(String(prod.category || ""));
   const changeText = String(prod.price_change || "");
   const changeClass = changeText.includes("降價")
     ? "outlet-change-drop"
@@ -888,7 +889,7 @@ function renderOutletCard(prod) {
 
   return `
     <article class="outlet-card">
-      <button type="button" class="outlet-img-btn" data-action="outlet-lightbox" data-url-key="${escapeHtml(prod.url_key)}" aria-label="放大查看 ${escapeHtml(prod.name)}">
+      <button type="button" class="outlet-img-btn ${isSlg ? "is-slg" : ""}" data-action="outlet-lightbox" data-url-key="${escapeHtml(prod.url_key)}" aria-label="放大查看 ${escapeHtml(prod.name)}">
         ${
           imgUrl
             ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(prod.name)}" loading="lazy" referrerpolicy="no-referrer" />`

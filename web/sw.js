@@ -1,4 +1,4 @@
-const CACHE_NAME = "jp-shop-shell-v2";
+const CACHE_NAME = "jp-shop-shell-v3";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
