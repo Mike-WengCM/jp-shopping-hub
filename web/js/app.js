@@ -19,6 +19,47 @@ const DEFAULT_CATEGORIES = [
   "其他",
 ];
 
+const OUTLET_TYPES = [
+  "後背包",
+  "斜背包 / 胸包",
+  "托特包",
+  "公事包 / 電腦包",
+  "旅行袋 / 行李",
+  "皮夾 / 零錢包",
+  "卡夾 / 鑰匙包",
+  "手拿包 / 收納包",
+  "其他包款",
+];
+
+const OUTLET_TYPE_ALIASES = {
+  "後背包": "後背包 背包 雙肩包 backpack",
+  "斜背包 / 胸包": "斜背包 側背包 肩背包 胸包 腰包 郵差包 相機包 crossbody sling shoulder",
+  "托特包": "托特包 手提包 tote",
+  "公事包 / 電腦包": "公事包 電腦包 商務包 筆電包 brief",
+  "旅行袋 / 行李": "旅行袋 行李袋 行李箱 登機箱 波士頓包 duffle",
+  "皮夾 / 零錢包": "皮夾 錢包 短夾 長夾 中夾 零錢包 wallet",
+  "卡夾 / 鑰匙包": "卡夾 卡片夾 名片夾 證件套 鑰匙包 鑰匙圈 card key",
+  "手拿包 / 收納包": "手拿包 收納包 化妝包 pouch clutch",
+  "其他包款": "包包 手提包 其他包款 bag",
+};
+
+function classifyOutletType(prod) {
+  const name = String(prod?.name || "").toLowerCase();
+  const cat = String(prod?.category || "").toLowerCase();
+  if (/バックパック|リュック|backpack/.test(name)) return "後背包";
+  if (/クロスボディ|ショルダー|メッセンジャー|スリング|ボディバッグ|ウエスト|ベルト\s*バッグ|ヒップバッグ|フライト|カメラバッグ|リポーター|サドル|クレセント|ホーボー|パック|crossbody|sling|shoulder/.test(name)) {
+    return "斜背包 / 胸包";
+  }
+  if (/トート|tote/.test(name)) return "托特包";
+  if (/ブリーフ|ビジネス|ポートフォリオ|ラップトップ|コミューター|brief/.test(name)) return "公事包 / 電腦包";
+  if (/ダッフル|ウィークエンダー|ボストン|キャリー|トラベル|duffle/.test(name)) return "旅行袋 / 行李";
+  if (/ウォレット|財布|ビルフォールド|マネークリップ|コイン|wallet/.test(name)) return "皮夾 / 零錢包";
+  if (/カード|パスケース|ランヤード|キーケース|キーホルダー|キーリング|名刺|card|key/.test(name)) return "卡夾 / 鑰匙包";
+  if (/ポーチ|クラッチ|ドキュメント|pouch|clutch/.test(name)) return "手拿包 / 收納包";
+  if (cat.includes("slg") || cat.includes("wallet")) return "皮夾 / 零錢包";
+  return "其他包款";
+}
+
 const DEFAULT_SETTINGS = {
   jpy_rate: 0.215,
   active_trip: "2026 日本行",
@@ -78,6 +119,7 @@ const state = {
   outletProducts: [],
   outletChanges: [],
   outletBrand: "all",
+  outletType: "all",
   outletOnlyInStock: true,
   outletChangeFilter: "all", // all | drop | restock | new
   outletSearch: "",
@@ -570,13 +612,16 @@ function getFilteredShoppingItems() {
 function getFilteredOutletProducts() {
   const kw = state.outletSearch.trim().toLowerCase();
   const filtered = state.outletProducts.filter((p) => {
+    const itemType = classifyOutletType(p);
     if (state.outletBrand !== "all" && p.brand !== state.outletBrand) return false;
+    if (state.outletType !== "all" && itemType !== state.outletType) return false;
     if (state.outletOnlyInStock && p.stock_status !== "有庫存") return false;
     if (state.outletChangeFilter === "drop" && !String(p.price_change).includes("降價")) return false;
     if (state.outletChangeFilter === "restock" && !String(p.price_change).includes("補貨")) return false;
     if (state.outletChangeFilter === "new" && !String(p.price_change).includes("新上架")) return false;
     if (kw) {
-      const text = `${p.brand} ${p.category} ${p.name} ${p.price_change}`.toLowerCase();
+      const aliases = OUTLET_TYPE_ALIASES[itemType] || "";
+      const text = `${p.brand} ${p.category} ${itemType} ${aliases} ${p.name} ${p.price_change}`.toLowerCase();
       if (!text.includes(kw)) return false;
     }
     return true;
@@ -698,8 +743,6 @@ function renderShoppingTab() {
   const boughtJpy = boughtAll.reduce((sum, i) => sum + (Number(i.price_jpy) || 0) * (Number(i.quantity) || 1), 0);
 
   const filtered = getFilteredShoppingItems();
-  const pendingFiltered = filtered.filter((i) => !i.is_bought);
-  const boughtFiltered = filtered.filter((i) => i.is_bought);
 
   const previewSrc = state.draftImagePreview || safeExternalUrl(state.draftImageUrl);
   const draftJpyNum = Number(state.draftPriceJpy);
@@ -850,27 +893,34 @@ function renderShoppingTab() {
       }
     </div>
 
+    <div id="shopping-results">
+      ${renderShoppingResultsHtml(filtered)}
+    </div>
+  `;
+}
+
+function renderShoppingResultsHtml(filtered) {
+  const pendingFiltered = filtered.filter((i) => !i.is_bought);
+  const boughtFiltered = filtered.filter((i) => i.is_bought);
+  if (filtered.length === 0) {
+    return `<div class="empty-state">目前沒有符合條件的商品，從上方「隨手記一筆」或「Outlet 追蹤」新增吧！</div>`;
+  }
+  return `
     ${
-      filtered.length === 0
-        ? `<div class="empty-state">目前沒有符合條件的商品，從上方「隨手記一筆」或「Outlet 追蹤」新增吧！</div>`
-        : `
-          ${
-            pendingFiltered.length > 0
-              ? `
-                <h2 class="section-heading">待購買 (${pendingFiltered.length})</h2>
-                <div class="shopping-grid">${pendingFiltered.map(renderShoppingItemCard).join("")}</div>
-              `
-              : ""
-          }
-          ${
-            boughtFiltered.length > 0
-              ? `
-                <h2 class="section-heading">已購買 (${boughtFiltered.length})</h2>
-                <div class="shopping-grid">${boughtFiltered.map(renderShoppingItemCard).join("")}</div>
-              `
-              : ""
-          }
+      pendingFiltered.length > 0
+        ? `
+          <h2 class="section-heading">待購買 (${pendingFiltered.length})</h2>
+          <div class="shopping-grid">${pendingFiltered.map(renderShoppingItemCard).join("")}</div>
         `
+        : ""
+    }
+    ${
+      boughtFiltered.length > 0
+        ? `
+          <h2 class="section-heading">已購買 (${boughtFiltered.length})</h2>
+          <div class="shopping-grid">${boughtFiltered.map(renderShoppingItemCard).join("")}</div>
+        `
+        : ""
     }
   `;
 }
@@ -879,7 +929,8 @@ function renderOutletCard(prod) {
   const imgUrl = safeExternalUrl(prod.image_url);
   const extUrl = safeExternalUrl(prod.url);
   const isOut = prod.stock_status !== "有庫存";
-  const isSlg = /slg|wallet/i.test(String(prod.category || ""));
+  const itemType = classifyOutletType(prod);
+  const isSlg = /slg|wallet/i.test(String(prod.category || "")) || itemType === "皮夾 / 零錢包" || itemType === "卡夾 / 鑰匙包";
   const changeText = String(prod.price_change || "");
   const changeClass = changeText.includes("降價")
     ? "outlet-change-drop"
@@ -897,8 +948,8 @@ function renderOutletCard(prod) {
         }
       </button>
       <div class="outlet-body">
-        <div class="outlet-meta">
-          <span>${escapeHtml(prod.brand)} · ${escapeHtml(prod.category)}</span>
+        <div class="outlet-meta" title="${escapeHtml(prod.category)}">
+          <span>${escapeHtml(prod.brand)} · ${escapeHtml(itemType)}</span>
           ${isOut ? ` · <span class="outlet-stock-out">缺貨</span>` : ""}
         </div>
         <h3 class="outlet-name">${escapeHtml(prod.name)}</h3>
@@ -948,7 +999,7 @@ function renderOutletTab() {
 
     <div class="toolbar">
       <div class="nav-segmented" role="tablist" aria-label="Outlet 檢視模式">
-        <button type="button" class="nav-tab" data-outlet-mode="products" aria-selected="${state.outletMode === "products"}">商品牆 (${products.length})</button>
+        <button type="button" class="nav-tab" id="outlet-products-tab-btn" data-outlet-mode="products" aria-selected="${state.outletMode === "products"}">商品牆 (${products.length})</button>
         <button type="button" class="nav-tab" data-outlet-mode="changes" aria-selected="${state.outletMode === "changes"}">價格異動紀錄 (${state.outletChanges.length})</button>
       </div>
     </div>
@@ -957,11 +1008,17 @@ function renderOutletTab() {
       state.outletMode === "products"
         ? `
           <div class="toolbar">
-            <input id="outlet-search" type="search" class="input input-search" placeholder="搜尋包款名稱、分類..." value="${escapeHtml(state.outletSearch)}" />
+            <input id="outlet-search" type="search" class="input input-search" placeholder="搜尋名稱或中文品項（例如：背包、皮夾、托特）..." value="${escapeHtml(state.outletSearch)}" />
             <select id="outlet-brand" class="select select-compact" aria-label="品牌">
               <option value="all" ${state.outletBrand === "all" ? "selected" : ""}>全部品牌</option>
               <option value="Michael Kors" ${state.outletBrand === "Michael Kors" ? "selected" : ""}>Michael Kors</option>
               <option value="Coach" ${state.outletBrand === "Coach" ? "selected" : ""}>Coach</option>
+            </select>
+            <select id="outlet-type" class="select select-compact" aria-label="品項分類">
+              <option value="all" ${state.outletType === "all" ? "selected" : ""}>全部品項</option>
+              ${OUTLET_TYPES.map(
+                (t) => `<option value="${escapeHtml(t)}" ${state.outletType === t ? "selected" : ""}>${escapeHtml(t)}</option>`
+              ).join("")}
             </select>
             <select id="outlet-change-filter" class="select select-compact" aria-label="異動篩選">
               <option value="all" ${state.outletChangeFilter === "all" ? "selected" : ""}>全部狀態</option>
@@ -981,11 +1038,9 @@ function renderOutletTab() {
             </label>
           </div>
 
-          ${
-            products.length === 0
-              ? `<div class="empty-state">目前尚無符合的 Outlet 商品資料（請確認每日 MK 爬蟲或地端 Coach 爬蟲已設定 Supabase 同步）。</div>`
-              : `<div class="outlet-grid">${products.map(renderOutletCard).join("")}</div>`
-          }
+          <div id="outlet-results">
+            ${renderOutletResultsHtml(products)}
+          </div>
         `
         : `
           ${
@@ -1347,11 +1402,24 @@ function bindEvents() {
 
   document.getElementById("composer-form")?.addEventListener("submit", handleSaveDraft);
 
-  // Shopping filters
-  document.getElementById("shop-search")?.addEventListener("input", (e) => {
-    state.shopSearch = e.target.value;
-    renderPreserveFocus("shop-search", e.target.selectionStart);
-  });
+  // Shopping filters (IME-safe partial DOM update)
+  const shopSearchEl = document.getElementById("shop-search");
+  if (shopSearchEl) {
+    let composing = false;
+    shopSearchEl.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    shopSearchEl.addEventListener("compositionend", (e) => {
+      composing = false;
+      state.shopSearch = e.target.value;
+      updateShoppingResults();
+    });
+    shopSearchEl.addEventListener("input", (e) => {
+      if (composing || e.isComposing) return;
+      state.shopSearch = e.target.value;
+      updateShoppingResults();
+    });
+  }
   document.getElementById("shop-status-filter")?.addEventListener("change", (e) => {
     state.shopStatusFilter = e.target.value;
     render();
@@ -1369,46 +1437,38 @@ function bindEvents() {
     render();
   });
 
-  // Shopping card actions
-  document.querySelectorAll('[data-action="toggle-bought"]').forEach((btn) => {
-    btn.addEventListener("click", () => handleToggleBought(btn.dataset.id));
-  });
-  document.querySelectorAll('[data-action="delete-item"]').forEach((btn) => {
-    btn.addEventListener("click", () => handleDeleteItem(btn.dataset.id));
-  });
-  document.querySelectorAll('[data-action="edit-item"]').forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const item = state.items.find((i) => i.id === btn.dataset.id);
-      if (item) openEditModal(item);
-    });
-  });
-  document.querySelectorAll('[data-action="lightbox"]').forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const item = state.items.find((i) => i.id === btn.dataset.id);
-      if (!item) return;
-      state.lightbox = {
-        src: getItemImageSrc(item),
-        title: item.title,
-        note: item.note,
-        url: item.product_url,
-      };
-      render();
-    });
-  });
+  bindShoppingResultEvents();
 
-  // Outlet controls
+  // Outlet controls (IME-safe partial DOM update)
   document.querySelectorAll("[data-outlet-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.outletMode = btn.dataset.outletMode;
       render();
     });
   });
-  document.getElementById("outlet-search")?.addEventListener("input", (e) => {
-    state.outletSearch = e.target.value;
-    renderPreserveFocus("outlet-search", e.target.selectionStart);
-  });
+  const outletSearchEl = document.getElementById("outlet-search");
+  if (outletSearchEl) {
+    let composing = false;
+    outletSearchEl.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    outletSearchEl.addEventListener("compositionend", (e) => {
+      composing = false;
+      state.outletSearch = e.target.value;
+      updateOutletResults();
+    });
+    outletSearchEl.addEventListener("input", (e) => {
+      if (composing || e.isComposing) return;
+      state.outletSearch = e.target.value;
+      updateOutletResults();
+    });
+  }
   document.getElementById("outlet-brand")?.addEventListener("change", (e) => {
     state.outletBrand = e.target.value;
+    render();
+  });
+  document.getElementById("outlet-type")?.addEventListener("change", (e) => {
+    state.outletType = e.target.value;
     render();
   });
   document.getElementById("outlet-change-filter")?.addEventListener("change", (e) => {
@@ -1423,22 +1483,7 @@ function bindEvents() {
     state.outletOnlyInStock = e.target.checked;
     render();
   });
-  document.querySelectorAll('[data-action="add-outlet"]').forEach((btn) => {
-    btn.addEventListener("click", () => handleAddOutletToList(btn.dataset.urlKey));
-  });
-  document.querySelectorAll('[data-action="outlet-lightbox"]').forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const prod = state.outletProducts.find((p) => p.url_key === btn.dataset.urlKey);
-      if (!prod) return;
-      state.lightbox = {
-        src: safeExternalUrl(prod.image_url),
-        title: `${prod.brand}｜${prod.name}`,
-        note: `${prod.sale_price_str || formatJpy(prod.sale_price)} · ${prod.stock_status}`,
-        url: prod.url,
-      };
-      render();
-    });
-  });
+  bindOutletResultEvents();
 
   // Settings & backup
   document.getElementById("settings-form")?.addEventListener("submit", handleSaveSettings);
@@ -1523,15 +1568,79 @@ function bindEvents() {
   document.getElementById("edit-form")?.addEventListener("submit", handleSaveEdit);
 }
 
-function renderPreserveFocus(elementId, cursorPos) {
-  render();
-  const el = document.getElementById(elementId);
-  if (el) {
-    el.focus();
-    if (typeof cursorPos === "number" && el.setSelectionRange) {
-      el.setSelectionRange(cursorPos, cursorPos);
-    }
+function renderOutletResultsHtml(products) {
+  if (products.length === 0) {
+    return `<div class="empty-state">目前尚無符合的 Outlet 商品資料（可調整篩選條件或確認爬蟲已同步）。</div>`;
   }
+  return `<div class="outlet-grid">${products.map(renderOutletCard).join("")}</div>`;
+}
+
+function bindShoppingResultEvents() {
+  const container = document.getElementById("shopping-results");
+  if (!container) return;
+  container.querySelectorAll('[data-action="toggle-bought"]').forEach((btn) => {
+    btn.addEventListener("click", () => handleToggleBought(btn.dataset.id));
+  });
+  container.querySelectorAll('[data-action="delete-item"]').forEach((btn) => {
+    btn.addEventListener("click", () => handleDeleteItem(btn.dataset.id));
+  });
+  container.querySelectorAll('[data-action="edit-item"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = state.items.find((i) => i.id === btn.dataset.id);
+      if (item) openEditModal(item);
+    });
+  });
+  container.querySelectorAll('[data-action="lightbox"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = state.items.find((i) => i.id === btn.dataset.id);
+      if (!item) return;
+      state.lightbox = {
+        src: getItemImageSrc(item),
+        title: item.title,
+        note: item.note,
+        url: item.product_url,
+      };
+      render();
+    });
+  });
+}
+
+function bindOutletResultEvents() {
+  const container = document.getElementById("outlet-results");
+  if (!container) return;
+  container.querySelectorAll('[data-action="add-outlet"]').forEach((btn) => {
+    btn.addEventListener("click", () => handleAddOutletToList(btn.dataset.urlKey));
+  });
+  container.querySelectorAll('[data-action="outlet-lightbox"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const prod = state.outletProducts.find((p) => p.url_key === btn.dataset.urlKey);
+      if (!prod) return;
+      state.lightbox = {
+        src: safeExternalUrl(prod.image_url),
+        title: `${prod.brand}｜${prod.name}`,
+        note: `${prod.sale_price_str || formatJpy(prod.sale_price)} · ${prod.stock_status}`,
+        url: prod.url,
+      };
+      render();
+    });
+  });
+}
+
+function updateShoppingResults() {
+  const container = document.getElementById("shopping-results");
+  if (!container) return;
+  container.innerHTML = renderShoppingResultsHtml(getFilteredShoppingItems());
+  bindShoppingResultEvents();
+}
+
+function updateOutletResults() {
+  const container = document.getElementById("outlet-results");
+  if (!container) return;
+  const products = getFilteredOutletProducts();
+  container.innerHTML = renderOutletResultsHtml(products);
+  const tabBtn = document.getElementById("outlet-products-tab-btn");
+  if (tabBtn) tabBtn.textContent = `商品牆 (${products.length})`;
+  bindOutletResultEvents();
 }
 
 function render() {
