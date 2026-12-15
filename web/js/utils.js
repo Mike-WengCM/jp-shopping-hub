@@ -18,6 +18,21 @@ export function safeExternalUrl(raw) {
   }
 }
 
+export function extractShareTextAndUrl(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return { url: "", titleHint: "" };
+  const match = /https?:\/\/[^\s<>"'`]+/i.exec(text);
+  if (!match) return { url: "", titleHint: "" };
+  const cleanedUrl = match[0].replace(/[),.;!?\]}>」』】）。，、]+$/g, "");
+  const safeUrl = safeExternalUrl(cleanedUrl);
+  if (!safeUrl) return { url: "", titleHint: "" };
+
+  const before = text.slice(0, match.index).replace(/[\s\-–—:|｜/]+$/g, "").trim();
+  const after = text.slice(match.index + match[0].length).replace(/^[\s\-–—:|｜/]+/g, "").trim();
+  const titleHint = (before || after).replace(/\s+/g, " ").slice(0, 120);
+  return { url: safeUrl, titleHint };
+}
+
 export function canonicalizeProductUrl(raw) {
   const clean = safeExternalUrl(raw);
   if (!clean) return "";

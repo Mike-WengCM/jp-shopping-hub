@@ -10,10 +10,14 @@ import {
   getFilteredOutletProducts,
   getFilteredShoppingItems,
   getItemImageSrc,
+  hasActiveShoppingFilter,
+  loadOfflineCache,
   resetDraft,
   resetSessionState,
   revokeDraftPreview,
   revokeEditPreview,
+  saveOfflineCache,
+  sortShoppingItemsList,
   state,
   syncSettingsDraftFromState,
 } from "./state.js";
@@ -28,7 +32,7 @@ import {
   saveLocalConfig,
   STORAGE_BUCKET,
 } from "./supabaseClient.js";
-import { escapeHtml, safeExternalUrl, showToast } from "./utils.js";
+import { escapeHtml, extractShareTextAndUrl, safeExternalUrl, showToast } from "./utils.js";
 import { renderEditMediaRowHtml, renderModals } from "./views/modalsView.js";
 import { renderOutletResultsHtml, renderOutletTab } from "./views/outletView.js";
 import { renderSettingsTab, renderTagChipsHtml } from "./views/settingsView.js";
@@ -41,6 +45,7 @@ import {
 } from "./views/shoppingView.js";
 
 let urlMetaTimer = null;
+let outletSearchTimer = null;
 let realtimeChannel = null;
 let realtimeRefreshTimer = null;
 let eventsBound = false;
@@ -62,55 +67,115 @@ async function loadAllData({ silent = false } = {}) {
   const supabase = getSupabase();
   if (!supabase || !state.session) return;
 
-  const [settingsRes, itemsRes, outletRes, changesRes] = await Promise.all([
-    supabase.from("jp_app_settings").select("value").eq("key", "app_config").maybeSingle(),
-    fetchAllPaged(() =>
+  try {
+    if (state.isOffline) {
+      throw new Error("Offline");
+    }
+    const [settingsRes, itemsRes, outletRes, changesRes] = await Promise.all([
+      supabase.from("jp_app_settings").select("value").eq("key", "app_config").maybeSingle(),
+      fetchAllPaged(() =>
+        supabase
+          .from("jp_shopping_items")
+          .select("*")
+          .order("is_bought", { ascending: true })
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
+      ),
+      fetchAllPaged(() =>
+        supabase
+          .from("jp_outlet_products")
+          .select("*")
+          .eq("is_active", true)
+          .order("brand", { ascending: true })
+          .order("sale_price", { ascending: true, nullsFirst: false })
+          .order("url_key", { ascending: true })
+      ),
       supabase
-        .from("jp_shopping_items")
+        .from("jp_outlet_price_changes")
         .select("*")
-        .order("is_bought", { ascending: true })
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: true })
-    ),
-    fetchAllPaged(() =>
+        .order("recorded_at", { ascending: false })
+        .limit(120),
+    ]);
+
+    if (itemsRes.error && outletRes.error && settingsRes.error) {
+      throw itemsRes.error;
+    }
+
+    if (settingsRes.data?.value && typeof settingsRes.data.value === "object") {
+      applyLoadedSettings(settingsRes.data.value);
+    } else {
+      applyLoadedSettings(null);
+    }
+
+    if (itemsRes.error) {
+      if (!silent) showToast(`讀取購物清單失敗：${itemsRes.error.message}`, true);
+    } else {
+      state.items = sortShoppingItemsList(itemsRes.data || []);
+      await resolveItemImages(state.items);
+    }
+
+    if (outletRes.error) {
+      if (!silent) showToast(`讀取 Outlet 商品失敗：${outletRes.error.message}`, true);
+    } else {
+      state.outletProducts = outletRes.data || [];
+      state.lastOutletSyncAt = Date.now();
+    }
+
+    if (!changesRes.error) {
+      state.outletChanges = changesRes.data || [];
+    }
+    state.usingOfflineCache = false;
+    state.lastSyncAt = Date.now();
+    saveOfflineCache(state.session.user.id);
+  } catch (err) {
+    const cached = loadOfflineCache(state.session?.user?.id);
+    if (cached) {
+      if (cached.settings) applyLoadedSettings(cached.settings);
+      state.items = sortShoppingItemsList(Array.isArray(cached.items) ? cached.items : []);
+      state.outletProducts = Array.isArray(cached.outletProducts) ? cached.outletProducts : [];
+      state.outletChanges = Array.isArray(cached.outletChanges) ? cached.outletChanges : [];
+      state.usingOfflineCache = true;
+      if (!silent) showToast("目前無法連線，已載入離線快取資料（唯讀）", true);
+    } else if (!silent) {
+      showToast(`讀取資料失敗：${err?.message || err}`, true);
+    }
+  }
+}
+
+async function refreshOutletSilently() {
+  const supabase = getSupabase();
+  if (!supabase || !state.session) return;
+  try {
+    const [outletRes, changesRes] = await Promise.all([
+      fetchAllPaged(() =>
+        supabase
+          .from("jp_outlet_products")
+          .select("*")
+          .eq("is_active", true)
+          .order("brand", { ascending: true })
+          .order("sale_price", { ascending: true, nullsFirst: false })
+          .order("url_key", { ascending: true })
+      ),
       supabase
-        .from("jp_outlet_products")
+        .from("jp_outlet_price_changes")
         .select("*")
-        .eq("is_active", true)
-        .order("brand", { ascending: true })
-        .order("sale_price", { ascending: true, nullsFirst: false })
-        .order("url_key", { ascending: true })
-    ),
-    supabase
-      .from("jp_outlet_price_changes")
-      .select("*")
-      .order("recorded_at", { ascending: false })
-      .limit(120),
-  ]);
-
-  if (settingsRes.data?.value && typeof settingsRes.data.value === "object") {
-    applyLoadedSettings(settingsRes.data.value);
-  } else {
-    applyLoadedSettings(null);
+        .order("recorded_at", { ascending: false })
+        .limit(120),
+    ]);
+    if (!outletRes.error) {
+      state.outletProducts = outletRes.data || [];
+      state.lastOutletSyncAt = Date.now();
+    }
+    if (!changesRes.error) {
+      state.outletChanges = changesRes.data || [];
+    }
+    saveOfflineCache(state.session.user.id);
+    if (state.activeTab === "outlet") {
+      renderMainShell();
+    }
+  } catch {
+    // Ignore transient background refresh errors.
   }
-
-  if (itemsRes.error) {
-    if (!silent) showToast(`讀取購物清單失敗：${itemsRes.error.message}`, true);
-  } else {
-    state.items = itemsRes.data || [];
-    await resolveItemImages(state.items);
-  }
-
-  if (outletRes.error) {
-    if (!silent) showToast(`讀取 Outlet 商品失敗：${outletRes.error.message}`, true);
-  } else {
-    state.outletProducts = outletRes.data || [];
-  }
-
-  if (!changesRes.error) {
-    state.outletChanges = changesRes.data || [];
-  }
-  state.lastSyncAt = Date.now();
 }
 
 async function refreshShoppingAndSettingsSilently() {
@@ -137,18 +202,20 @@ async function refreshShoppingAndSettingsSilently() {
   }
 
   if (!itemsRes.error) {
-    state.items = itemsRes.data || [];
+    state.items = sortShoppingItemsList(itemsRes.data || []);
     await resolveItemImages(state.items);
   }
+  state.usingOfflineCache = false;
   state.lastSyncAt = Date.now();
+  saveOfflineCache(state.session.user.id);
 
   if (state.activeTab === "shopping") {
     if (settingsChanged) {
       updateShoppingComposerPickers();
     }
     updateShoppingSummary();
-    updateShoppingResults();
     updateShoppingFilterSelects();
+    updateShoppingResults();
   } else if (state.activeTab === "outlet") {
     updateOutletResults();
   } else if (state.activeTab === "settings" && !state.settingsDirty && settingsChanged) {
@@ -163,6 +230,68 @@ function scheduleRealtimeRefresh() {
   }, 450);
 }
 
+async function applyRealtimeItemChange(payload) {
+  const evt = payload?.eventType;
+  if (evt === "INSERT" && payload.new?.id) {
+    const incoming = payload.new;
+    if (state.items.some((i) => i.id === incoming.id)) return;
+    if (incoming.image_path && !getCachedSignedImageUrl(incoming.image_path)) {
+      await getSignedImageUrl(incoming.image_path);
+    }
+    state.items = sortShoppingItemsList([incoming, ...state.items]);
+  } else if (evt === "UPDATE" && payload.new?.id) {
+    const updated = payload.new;
+    if (updated.image_path && !getCachedSignedImageUrl(updated.image_path)) {
+      await getSignedImageUrl(updated.image_path);
+    }
+    const exists = state.items.some((i) => i.id === updated.id);
+    state.items = sortShoppingItemsList(
+      exists ? state.items.map((i) => (i.id === updated.id ? updated : i)) : [updated, ...state.items]
+    );
+  } else if (evt === "DELETE" && payload.old?.id) {
+    const oldId = payload.old.id;
+    state.items = state.items.filter((i) => i.id !== oldId);
+  } else {
+    scheduleRealtimeRefresh();
+    return;
+  }
+
+  state.lastSyncAt = Date.now();
+  saveOfflineCache(state.session?.user?.id);
+  if (state.activeTab === "shopping") {
+    updateShoppingSummary();
+    updateShoppingFilterSelects();
+    updateShoppingResults();
+  } else if (state.activeTab === "outlet") {
+    updateOutletResults();
+  }
+}
+
+function applyRealtimeSettingsChange(payload) {
+  const row = payload?.new;
+  if (row?.key !== "app_config" || !row?.value || typeof row.value !== "object") {
+    scheduleRealtimeRefresh();
+    return;
+  }
+  const prevJson = JSON.stringify(state.settings);
+  applyLoadedSettings(row.value);
+  const changed = JSON.stringify(state.settings) !== prevJson;
+  state.lastSyncAt = Date.now();
+  saveOfflineCache(state.session?.user?.id);
+  if (!changed) return;
+
+  if (state.activeTab === "shopping") {
+    updateShoppingComposerPickers();
+    updateShoppingSummary();
+    updateShoppingFilterSelects();
+    updateShoppingResults();
+  } else if (state.activeTab === "outlet") {
+    updateOutletResults();
+  } else if (state.activeTab === "settings" && !state.settingsDirty) {
+    renderMainShell();
+  }
+}
+
 function setupRealtime() {
   const supabase = getSupabase();
   if (!supabase || !state.session || realtimeChannel) return;
@@ -172,12 +301,16 @@ function setupRealtime() {
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "jp_shopping_items" },
-      () => scheduleRealtimeRefresh()
+      (payload) => {
+        applyRealtimeItemChange(payload).catch(() => scheduleRealtimeRefresh());
+      }
     )
     .on(
       "postgres_changes",
       { event: "*", schema: "public", table: "jp_app_settings" },
-      () => scheduleRealtimeRefresh()
+      (payload) => {
+        applyRealtimeSettingsChange(payload);
+      }
     )
     .subscribe();
 }
@@ -206,47 +339,166 @@ async function uploadCompressedImage(file) {
   return path;
 }
 
-async function handleFetchUrlMeta(rawUrl) {
+function guardOnline() {
+  if (state.isOffline) {
+    showToast("目前為離線狀態，恢復連線後才能新增或修改資料", true);
+    return false;
+  }
+  return true;
+}
+
+function syncDraftRefetchBtn() {
+  const btn = document.getElementById("btn-refetch-meta");
+  if (!btn) return;
+  btn.disabled = state.metaFetching || !safeExternalUrl(state.draftUrl);
+  btn.textContent = state.metaFetching ? "讀取中" : "重抓";
+}
+
+function syncEditFetchBtn() {
+  const btn = document.getElementById("btn-edit-fetch-meta");
+  if (!btn) return;
+  btn.disabled = state.editMetaFetching || !safeExternalUrl(state.editingDraft?.product_url);
+  btn.textContent = state.editMetaFetching ? "讀取中" : "讀取";
+}
+
+async function handleFetchUrlMeta(rawUrl, { force = false } = {}) {
   const cleanUrl = safeExternalUrl(rawUrl);
-  if (!cleanUrl || cleanUrl === state.lastFetchedMetaUrl) return;
+  if (!cleanUrl || (!force && cleanUrl === state.lastFetchedMetaUrl)) return;
+  if (state.isOffline) return;
   const supabase = getSupabase();
   if (!supabase) return;
 
+  const reqSeq = ++state.metaRequestSeq;
   state.lastFetchedMetaUrl = cleanUrl;
   state.metaFetching = true;
+  state.metaStatusText = "";
+  state.metaStatusIsError = false;
   updateComposerMediaRow();
+  syncDraftRefetchBtn();
 
   try {
     const { data, error } = await supabase.functions.invoke("fetch-url-meta", {
       body: { url: cleanUrl },
     });
+    if (reqSeq !== state.metaRequestSeq || safeExternalUrl(state.draftUrl) !== cleanUrl) {
+      return;
+    }
     if (!error && data && data.ok) {
+      const filled = [];
       if (!state.draftTitle.trim() && data.title) {
         state.draftTitle = String(data.title).trim();
         const titleEl = document.getElementById("draft-title");
         if (titleEl && !titleEl.value.trim()) titleEl.value = state.draftTitle;
+        filled.push("標題");
       }
       if (!state.draftImageFile && !state.draftImageUrl && data.image_url) {
         const safeImg = safeExternalUrl(data.image_url);
-        if (safeImg) state.draftImageUrl = safeImg;
+        if (safeImg) {
+          state.draftImageUrl = safeImg;
+          filled.push("封面圖");
+        }
       }
       if (!state.draftPriceJpy && typeof data.price_jpy === "number" && data.price_jpy > 0) {
         state.draftPriceJpy = String(data.price_jpy);
         const priceEl = document.getElementById("draft-price");
         if (priceEl && !priceEl.value) priceEl.value = state.draftPriceJpy;
         updateDraftTwdHint();
+        filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
       }
+      state.metaStatusText = filled.length
+        ? `已帶入：${filled.join("、")}`
+        : "已讀取網頁，但未偵測到可自動帶入的標題或圖片";
+      state.metaStatusIsError = false;
+    } else {
+      state.metaStatusText = "無法自動讀取該網頁資訊，可按「重抓」或手動填寫";
+      state.metaStatusIsError = true;
     }
   } catch {
-    // Graceful fallback: user still has the URL saved even if metadata fetch fails.
+    if (reqSeq === state.metaRequestSeq) {
+      state.metaStatusText = "讀取網址失敗，仍可直接儲存網址";
+      state.metaStatusIsError = true;
+    }
   } finally {
-    state.metaFetching = false;
-    updateComposerMediaRow();
+    if (reqSeq === state.metaRequestSeq) {
+      state.metaFetching = false;
+      updateComposerMediaRow();
+      syncDraftRefetchBtn();
+    }
+  }
+}
+
+async function handleEditFetchMeta() {
+  if (!guardOnline()) return;
+  const draft = state.editingDraft;
+  const editing = state.editingItem;
+  if (!draft || !editing) return;
+  const { url: extractedUrl, titleHint } = extractShareTextAndUrl(draft.product_url);
+  const cleanUrl = extractedUrl || safeExternalUrl(draft.product_url);
+  if (!cleanUrl) {
+    showToast("請先輸入有效的 http(s) 商品網址", true);
+    return;
+  }
+  if (extractedUrl && extractedUrl !== draft.product_url) {
+    draft.product_url = extractedUrl;
+    const urlInput = document.getElementById("edit-url");
+    if (urlInput) urlInput.value = extractedUrl;
+    if (!draft.title.trim() && titleHint) {
+      draft.title = titleHint;
+      const titleInput = document.getElementById("edit-title");
+      if (titleInput) titleInput.value = titleHint;
+    }
+  }
+
+  const supabase = getSupabase();
+  if (!supabase) return;
+
+  state.editMetaFetching = true;
+  syncEditFetchBtn();
+  try {
+    const { data, error } = await supabase.functions.invoke("fetch-url-meta", {
+      body: { url: cleanUrl },
+    });
+    if (!state.editingDraft || !state.editingItem) return;
+    if (!error && data && data.ok) {
+      const filled = [];
+      if (!draft.title.trim() && data.title) {
+        draft.title = String(data.title).trim();
+        const titleInput = document.getElementById("edit-title");
+        if (titleInput) titleInput.value = draft.title;
+        filled.push("標題");
+      }
+      if (!String(draft.price_jpy ?? "").trim() && typeof data.price_jpy === "number" && data.price_jpy > 0) {
+        draft.price_jpy = String(data.price_jpy);
+        const priceInput = document.getElementById("edit-price");
+        if (priceInput) priceInput.value = draft.price_jpy;
+        filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
+      }
+      if (!state.editImageFile && (!state.editImagePreview || state.removeEditImage) && data.image_url) {
+        const safeImg = safeExternalUrl(data.image_url);
+        if (safeImg) {
+          editing.image_path = "";
+          editing.image_url = safeImg;
+          state.editImagePreview = safeImg;
+          state.removeEditImage = false;
+          updateEditMediaRow();
+          filled.push("封面圖");
+        }
+      }
+      showToast(filled.length ? `已帶入：${filled.join("、")}` : "已讀取網頁（現有欄位皆已有內容）");
+    } else {
+      showToast("無法自動讀取該網頁資訊，請手動填寫", true);
+    }
+  } catch {
+    showToast("讀取網址時發生錯誤", true);
+  } finally {
+    state.editMetaFetching = false;
+    syncEditFetchBtn();
   }
 }
 
 async function handleSaveDraft(e) {
   e.preventDefault();
+  if (!guardOnline()) return;
   const title = state.draftTitle.trim();
   const productUrl = safeExternalUrl(state.draftUrl);
   const hasAnyContent = Boolean(
@@ -298,9 +550,11 @@ async function handleSaveDraft(e) {
       .single();
     if (error) throw error;
 
-    state.items.unshift(data);
+    state.items = sortShoppingItemsList([data, ...state.items]);
+    saveOfflineCache(state.session.user.id);
     resetDraft();
     clearComposerInputsDom();
+    syncDraftRefetchBtn();
     updateComposerMediaRow();
     updateDraftTwdHint();
     updateShoppingSummary();
@@ -316,50 +570,108 @@ async function handleSaveDraft(e) {
 }
 
 async function handleToggleBought(itemId) {
+  if (!guardOnline() || state.inFlightItemIds.has(itemId)) return;
   const item = state.items.find((i) => i.id === itemId);
   if (!item) return;
   const supabase = getSupabase();
   if (!supabase) return;
 
-  const nextBought = !item.is_bought;
+  const prevBought = item.is_bought;
+  const prevBoughtAt = item.bought_at;
+  const nextBought = !prevBought;
   const boughtAt = nextBought ? new Date().toISOString() : null;
-  const { error } = await supabase
-    .from("jp_shopping_items")
-    .update({ is_bought: nextBought, bought_at: boughtAt })
-    .eq("id", itemId);
-  if (error) {
-    showToast(`更新失敗：${error.message}`, true);
-    return;
-  }
+
+  state.inFlightItemIds.add(itemId);
   item.is_bought = nextBought;
   item.bought_at = boughtAt;
+  state.items = sortShoppingItemsList(state.items);
   updateShoppingSummary();
   updateShoppingResults();
+
+  try {
+    const { error } = await supabase
+      .from("jp_shopping_items")
+      .update({ is_bought: nextBought, bought_at: boughtAt })
+      .eq("id", itemId);
+    if (error) throw error;
+    saveOfflineCache(state.session?.user?.id);
+  } catch (err) {
+    item.is_bought = prevBought;
+    item.bought_at = prevBoughtAt;
+    state.items = sortShoppingItemsList(state.items);
+    showToast(`更新失敗：${err.message || err}`, true);
+  } finally {
+    state.inFlightItemIds.delete(itemId);
+    updateShoppingSummary();
+    updateShoppingResults();
+  }
+}
+
+async function handleChangeQuantity(itemId, delta) {
+  if (!guardOnline() || state.inFlightItemIds.has(itemId)) return;
+  const item = state.items.find((i) => i.id === itemId);
+  if (!item) return;
+  const prevQty = Math.max(1, Number(item.quantity) || 1);
+  const nextQty = Math.max(1, prevQty + delta);
+  if (nextQty === prevQty) return;
+  const supabase = getSupabase();
+  if (!supabase) return;
+
+  state.inFlightItemIds.add(itemId);
+  item.quantity = nextQty;
+  updateShoppingSummary();
+  updateShoppingResults();
+
+  try {
+    const { error } = await supabase
+      .from("jp_shopping_items")
+      .update({ quantity: nextQty })
+      .eq("id", itemId);
+    if (error) throw error;
+    saveOfflineCache(state.session?.user?.id);
+  } catch (err) {
+    item.quantity = prevQty;
+    showToast(`數量更新失敗：${err.message || err}`, true);
+  } finally {
+    state.inFlightItemIds.delete(itemId);
+    updateShoppingSummary();
+    updateShoppingResults();
+  }
 }
 
 async function handleDeleteItem(itemId) {
+  if (!guardOnline() || state.inFlightItemIds.has(itemId)) return;
   const item = state.items.find((i) => i.id === itemId);
   if (!item) return;
   if (!window.confirm(`確定要刪除「${item.title}」嗎？`)) return;
 
   const supabase = getSupabase();
   if (!supabase) return;
-  const { error } = await supabase.from("jp_shopping_items").delete().eq("id", itemId);
-  if (error) {
-    showToast(`刪除失敗：${error.message}`, true);
-    return;
-  }
-  if (item.image_path) {
-    await supabase.storage.from(STORAGE_BUCKET).remove([item.image_path]).catch(() => {});
-  }
-  state.items = state.items.filter((i) => i.id !== itemId);
-  updateShoppingSummary();
-  updateShoppingFilterSelects();
+  state.inFlightItemIds.add(itemId);
   updateShoppingResults();
-  showToast("已刪除商品");
+
+  try {
+    const { error } = await supabase.from("jp_shopping_items").delete().eq("id", itemId);
+    if (error) throw error;
+    if (item.image_path) {
+      await supabase.storage.from(STORAGE_BUCKET).remove([item.image_path]).catch(() => {});
+    }
+    state.items = state.items.filter((i) => i.id !== itemId);
+    saveOfflineCache(state.session?.user?.id);
+    updateShoppingSummary();
+    updateShoppingFilterSelects();
+    updateShoppingResults();
+    showToast("已刪除商品");
+  } catch (err) {
+    showToast(`刪除失敗：${err.message || err}`, true);
+  } finally {
+    state.inFlightItemIds.delete(itemId);
+    updateShoppingResults();
+  }
 }
 
 async function openEditModal(item) {
+  state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   revokeEditPreview();
   state.editingItem = { ...item };
   state.editingDraft = {
@@ -375,7 +687,9 @@ async function openEditModal(item) {
   state.editImageFile = null;
   state.editImagePreview = await ensureItemImageFresh(item);
   state.removeEditImage = false;
+  state.editMetaFetching = false;
   renderModalRoot();
+  requestAnimationFrame(() => document.getElementById("edit-title")?.focus());
 }
 
 function closeEditModal() {
@@ -385,10 +699,15 @@ function closeEditModal() {
   state.editImageFile = null;
   state.editImagePreview = "";
   state.removeEditImage = false;
+  state.editMetaFetching = false;
   renderModalRoot();
+  const prev = state.lastFocusBeforeModal;
+  state.lastFocusBeforeModal = null;
+  if (prev && prev.isConnected) prev.focus();
 }
 
 async function openItemLightbox(item) {
+  state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const src = await ensureItemImageFresh(item);
   state.lightbox = {
     src,
@@ -397,10 +716,20 @@ async function openItemLightbox(item) {
     url: item.product_url,
   };
   renderModalRoot();
+  requestAnimationFrame(() => document.getElementById("close-lightbox")?.focus());
+}
+
+function closeLightboxModal() {
+  state.lightbox = null;
+  renderModalRoot();
+  const prev = state.lastFocusBeforeModal;
+  state.lastFocusBeforeModal = null;
+  if (prev && prev.isConnected) prev.focus();
 }
 
 async function handleSaveEdit(e) {
   e.preventDefault();
+  if (!guardOnline()) return;
   const editing = state.editingItem;
   const draft = state.editingDraft;
   if (!editing || !draft) return;
@@ -472,7 +801,8 @@ async function handleSaveEdit(e) {
       await supabase.storage.from(STORAGE_BUCKET).remove([oldPathToDelete]).catch(() => {});
     }
 
-    state.items = state.items.map((it) => (it.id === editing.id ? data : it));
+    state.items = sortShoppingItemsList(state.items.map((it) => (it.id === editing.id ? data : it)));
+    saveOfflineCache(state.session?.user?.id);
     closeEditModal();
     updateShoppingSummary();
     updateShoppingFilterSelects();
@@ -494,6 +824,7 @@ async function handleSaveEdit(e) {
 }
 
 async function handleAddOutletToList(outletUrlKey) {
+  if (!guardOnline()) return;
   const prod = state.outletProducts.find((p) => p.url_key === outletUrlKey);
   if (!prod) return;
   const supabase = getSupabase();
@@ -522,7 +853,8 @@ async function handleAddOutletToList(outletUrlKey) {
       .select()
       .single();
     if (error) throw error;
-    state.items.unshift(data);
+    state.items = sortShoppingItemsList([data, ...state.items]);
+    saveOfflineCache(state.session.user.id);
     showToast(`已將「${prod.name}」加入購物清單`);
   } catch (err) {
     showToast(`加入失敗：${err.message || err}`, true);
@@ -591,6 +923,7 @@ function resetTagGroup(group) {
 
 async function handleSaveSettings(e) {
   e.preventDefault();
+  if (!guardOnline()) return;
 
   // Flush any pending un-submitted text typed in the tag inputs.
   if (state.settingsOwnerInput.trim()) {
@@ -641,6 +974,7 @@ async function handleSaveSettings(e) {
     applyLoadedSettings(nextSettings);
     state.draftTrip = state.settings.active_trip;
     syncSettingsDraftFromState(true);
+    saveOfflineCache(state.session?.user?.id);
     showToast("全站設定已更新並同步給旅伴");
     renderMainShell();
   } catch (err) {
@@ -716,6 +1050,11 @@ function renderShellHtml() {
   else if (state.activeTab === "outlet") mainHtml = renderOutletTab();
   else mainHtml = renderSettingsTab();
 
+  const offlineBanner =
+    state.isOffline || state.usingOfflineCache
+      ? `<div class="offline-banner" role="status">目前為離線／快取唯讀模式，顯示上次同步的資料；恢復連線後將自動同步。</div>`
+      : "";
+
   return `
     <header class="topbar">
       <div class="topbar-inner">
@@ -738,7 +1077,7 @@ function renderShellHtml() {
         </div>
       </div>
     </header>
-    <main class="container">${mainHtml}</main>
+    <main class="container">${offlineBanner}${mainHtml}</main>
   `;
 }
 
@@ -788,6 +1127,37 @@ function updateShoppingResults() {
   const container = document.getElementById("shopping-results");
   if (!container) return;
   container.innerHTML = renderShoppingResultsHtml(getFilteredShoppingItems());
+  updateResetShopFiltersBtn();
+}
+
+function updateResetShopFiltersBtn() {
+  const btn = document.getElementById("btn-reset-shop-filters");
+  if (btn) {
+    btn.hidden = !(hasActiveShoppingFilter() || state.shopSort !== "default");
+  }
+}
+
+function resetShoppingFilters() {
+  state.shopSearch = "";
+  state.shopStatusFilter = "all";
+  state.shopCategoryFilter = "all";
+  state.shopOwnerFilter = "all";
+  state.shopTripFilter = "all";
+  state.shopSort = "default";
+
+  const map = {
+    "shop-search": "",
+    "shop-status-filter": "all",
+    "shop-cat-filter": "all",
+    "shop-owner-filter": "all",
+    "shop-trip-filter": "all",
+    "shop-sort": "default",
+  };
+  for (const [id, val] of Object.entries(map)) {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  }
+  updateShoppingResults();
 }
 
 function updateShoppingFilterSelects() {
@@ -811,15 +1181,32 @@ function updateShoppingFilterSelects() {
       ),
     ].join("");
   }
-  const tripSel = document.getElementById("shop-trip-filter");
-  if (tripSel) {
-    const allTrips = getAllTrips();
-    tripSel.innerHTML = [
-      `<option value="all" ${state.shopTripFilter === "all" ? "selected" : ""}>全部旅程</option>`,
-      ...allTrips.map(
-        (t) => `<option value="${escapeHtml(t)}" ${state.shopTripFilter === t ? "selected" : ""}>${escapeHtml(t)}</option>`
-      ),
-    ].join("");
+
+  const allTrips = getAllTrips();
+  let tripSel = document.getElementById("shop-trip-filter");
+  if (allTrips.length > 1) {
+    if (!tripSel) {
+      const toolbar = document.getElementById("shopping-toolbar");
+      const sortSel = document.getElementById("shop-sort");
+      if (toolbar) {
+        tripSel = document.createElement("select");
+        tripSel.id = "shop-trip-filter";
+        tripSel.className = "select select-compact";
+        tripSel.setAttribute("aria-label", "旅程篩選");
+        toolbar.insertBefore(tripSel, sortSel || null);
+      }
+    }
+    if (tripSel) {
+      tripSel.innerHTML = [
+        `<option value="all" ${state.shopTripFilter === "all" ? "selected" : ""}>全部旅程</option>`,
+        ...allTrips.map(
+          (t) => `<option value="${escapeHtml(t)}" ${state.shopTripFilter === t ? "selected" : ""}>${escapeHtml(t)}</option>`
+        ),
+      ].join("");
+    }
+  } else if (tripSel) {
+    tripSel.remove();
+    state.shopTripFilter = "all";
   }
 }
 
@@ -923,6 +1310,7 @@ async function handleExportZip() {
 
 async function handleImportZip(file) {
   if (!file || !state.session || state.backupBusy) return;
+  if (!guardOnline()) return;
   const supabase = getSupabase();
   if (!supabase) return;
   const overrideTrip = document.getElementById("import-trip-override")?.value || "";
@@ -930,7 +1318,7 @@ async function handleImportZip(file) {
   state.backupStatusText = "讀取備份檔...";
   renderMainShell();
   try {
-    const count = await importBackupZip(
+    const { imported, skipped } = await importBackupZip(
       supabase,
       file,
       state.session.user.id,
@@ -939,11 +1327,13 @@ async function handleImportZip(file) {
         state.backupStatusText = `還原中 (${done}/${total})...`;
         const lbl = document.querySelector('label[for="input-import-zip"]');
         if (lbl) lbl.textContent = state.backupStatusText;
-      }
+      },
+      state.items
     );
     state.settingsDirty = false;
     await loadAllData();
-    showToast(`已成功還原 ${count} 筆商品與圖片`);
+    const skipNote = skipped > 0 ? `（略過 ${skipped} 筆重複商品）` : "";
+    showToast(`已成功還原 ${imported} 筆商品與圖片${skipNote}`);
   } catch (err) {
     showToast(`還原失敗：${err.message || err}`, true);
   } finally {
@@ -963,8 +1353,7 @@ function bindGlobalEventsOnce() {
     const target = e.target.closest("button, [data-action]");
     if (!target) {
       if (e.target.id === "lightbox-backdrop") {
-        state.lightbox = null;
-        renderModalRoot();
+        closeLightboxModal();
       } else if (e.target.id === "edit-backdrop") {
         closeEditModal();
       }
@@ -1030,6 +1419,27 @@ function bindGlobalEventsOnce() {
       return;
     }
 
+    if (target.id === "btn-refetch-meta") {
+      handleFetchUrlMeta(state.draftUrl, { force: true });
+      return;
+    }
+
+    if (target.id === "btn-edit-fetch-meta") {
+      handleEditFetchMeta();
+      return;
+    }
+
+    if (target.id === "btn-reset-shop-filters") {
+      resetShoppingFilters();
+      return;
+    }
+
+    if (target.id === "btn-outlet-load-more") {
+      state.outletVisibleLimit += 60;
+      updateOutletResults();
+      return;
+    }
+
     if (target.dataset.pickCategory) {
       state.draftCategory = target.dataset.pickCategory;
       document.querySelectorAll("[data-pick-category]").forEach((btn) => {
@@ -1084,8 +1494,7 @@ function bindGlobalEventsOnce() {
     }
 
     if (target.id === "close-lightbox") {
-      state.lightbox = null;
-      renderModalRoot();
+      closeLightboxModal();
       return;
     }
 
@@ -1106,6 +1515,14 @@ function bindGlobalEventsOnce() {
     const action = target.dataset.action;
     if (action === "toggle-bought") {
       handleToggleBought(target.dataset.id);
+      return;
+    }
+    if (action === "qty-inc") {
+      handleChangeQuantity(target.dataset.id, 1);
+      return;
+    }
+    if (action === "qty-dec") {
+      handleChangeQuantity(target.dataset.id, -1);
       return;
     }
     if (action === "delete-item") {
@@ -1129,6 +1546,7 @@ function bindGlobalEventsOnce() {
     if (action === "outlet-lightbox") {
       const prod = state.outletProducts.find((p) => p.url_key === target.dataset.urlKey);
       if (!prod) return;
+      state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       state.lightbox = {
         src: safeExternalUrl(prod.image_url),
         title: `${prod.brand}｜${prod.name}`,
@@ -1136,6 +1554,7 @@ function bindGlobalEventsOnce() {
         url: prod.url,
       };
       renderModalRoot();
+      requestAnimationFrame(() => document.getElementById("close-lightbox")?.focus());
     }
   });
 
@@ -1210,6 +1629,8 @@ function bindGlobalEventsOnce() {
     } else if (e.target.id === "outlet-search") {
       delete e.target.dataset.composing;
       state.outletSearch = e.target.value;
+      state.outletVisibleLimit = 60;
+      clearTimeout(outletSearchTimer);
       updateOutletResults();
     }
   });
@@ -1219,11 +1640,28 @@ function bindGlobalEventsOnce() {
     if (el.id === "draft-title") {
       state.draftTitle = el.value;
     } else if (el.id === "draft-url") {
+      const { url: extractedUrl, titleHint } = extractShareTextAndUrl(el.value);
+      if (extractedUrl && extractedUrl !== el.value.trim()) {
+        el.value = extractedUrl;
+        if (!state.draftTitle.trim() && titleHint) {
+          state.draftTitle = titleHint;
+          const titleEl = document.getElementById("draft-title");
+          if (titleEl && !titleEl.value.trim()) titleEl.value = titleHint;
+        }
+      }
       state.draftUrl = el.value;
+      syncDraftRefetchBtn();
       clearTimeout(urlMetaTimer);
-      const val = el.value.trim();
-      if (val.startsWith("http://") || val.startsWith("https://")) {
-        urlMetaTimer = setTimeout(() => handleFetchUrlMeta(val), 450);
+      const clean = safeExternalUrl(state.draftUrl);
+      if (clean) {
+        urlMetaTimer = setTimeout(() => handleFetchUrlMeta(clean), 450);
+      } else {
+        state.metaRequestSeq += 1;
+        if (state.metaStatusText) {
+          state.metaStatusText = "";
+          state.metaStatusIsError = false;
+          updateComposerMediaRow();
+        }
       }
     } else if (el.id === "draft-price") {
       state.draftPriceJpy = el.value;
@@ -1242,7 +1680,9 @@ function bindGlobalEventsOnce() {
     } else if (el.id === "outlet-search") {
       if (el.dataset.composing === "1" || e.isComposing) return;
       state.outletSearch = el.value;
-      updateOutletResults();
+      state.outletVisibleLimit = 60;
+      clearTimeout(outletSearchTimer);
+      outletSearchTimer = setTimeout(() => updateOutletResults(), 160);
     } else if (el.id === "set-rate") {
       state.settingsDraftRate = el.value;
       state.settingsDirty = true;
@@ -1257,6 +1697,7 @@ function bindGlobalEventsOnce() {
       state.settingsDirty = true;
     } else if (el.closest("#edit-form") && state.editingDraft && el.name) {
       state.editingDraft[el.name] = el.value;
+      if (el.name === "product_url") syncEditFetchBtn();
     }
   });
 
@@ -1293,27 +1734,36 @@ function bindGlobalEventsOnce() {
     } else if (el.id === "shop-trip-filter") {
       state.shopTripFilter = el.value;
       updateShoppingResults();
+    } else if (el.id === "shop-sort") {
+      state.shopSort = el.value;
+      updateShoppingResults();
     } else if (el.id === "outlet-brand") {
       state.outletBrand = el.value;
+      state.outletVisibleLimit = 60;
       updateOutletResults();
     } else if (el.id === "outlet-type") {
       state.outletType = el.value;
+      state.outletVisibleLimit = 60;
       updateOutletResults();
     } else if (el.id === "outlet-change-filter") {
       state.outletChangeFilter = el.value;
+      state.outletVisibleLimit = 60;
       updateOutletResults();
     } else if (el.id === "outlet-sort") {
       state.outletSort = el.value;
+      state.outletVisibleLimit = 60;
       updateOutletResults();
     } else if (el.id === "outlet-in-stock") {
       state.outletOnlyInStock = el.checked;
+      state.outletVisibleLimit = 60;
       updateOutletResults();
     } else if (el.closest("#edit-form") && state.editingDraft && el.name) {
       state.editingDraft[el.name] = el.value;
+      if (el.name === "product_url") syncEditFetchBtn();
     }
   });
 
-  // <details> toggle does not bubble, so capture phase is required.
+  // <details> toggle and <img error> do not bubble, so capture phase is required.
   root.addEventListener(
     "toggle",
     (e) => {
@@ -1323,22 +1773,47 @@ function bindGlobalEventsOnce() {
     },
     true
   );
+
+  root.addEventListener(
+    "error",
+    (e) => {
+      const img = e.target;
+      if (!(img instanceof HTMLImageElement)) return;
+      if (!img.closest(".item-thumb-btn, .outlet-img-btn, .preview-thumb-wrap, .lightbox-card")) return;
+      const placeholder = document.createElement("span");
+      placeholder.className = "thumb-placeholder";
+      placeholder.textContent = "圖片無法載入";
+      img.replaceWith(placeholder);
+    },
+    true
+  );
 }
 
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (state.lightbox) {
-    state.lightbox = null;
-    renderModalRoot();
+    closeLightboxModal();
   } else if (state.editingItem && !state.savingEdit) {
     closeEditModal();
   }
 });
 
 window.addEventListener("paste", (e) => {
-  if (!state.session || state.activeTab !== "shopping" || state.editingItem || state.lightbox) return;
+  if (!state.session || state.lightbox) return;
   const imgFile = extractClipboardImage(e);
   if (!imgFile) return;
+
+  if (state.editingItem) {
+    revokeEditPreview();
+    state.editImageFile = imgFile;
+    state.editImagePreview = URL.createObjectURL(imgFile);
+    state.removeEditImage = false;
+    showToast("已貼上剪貼簿圖片，按「儲存變更」即可套用");
+    updateEditMediaRow();
+    return;
+  }
+
+  if (state.activeTab !== "shopping") return;
   revokeDraftPreview();
   state.draftImageFile = imgFile;
   state.draftImagePreview = URL.createObjectURL(imgFile);
@@ -1346,12 +1821,29 @@ window.addEventListener("paste", (e) => {
   updateComposerMediaRow();
 });
 
+window.addEventListener("online", () => {
+  state.isOffline = false;
+  if (state.session) {
+    loadAllData({ silent: true }).then(() => renderMainShell());
+  } else {
+    renderMainShell();
+  }
+});
+
+window.addEventListener("offline", () => {
+  state.isOffline = true;
+  if (state.session) renderMainShell();
+});
+
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible" || !state.session) return;
+  if (document.visibilityState !== "visible" || !state.session || state.isOffline) return;
   const stale = Date.now() - state.lastSyncAt > 30_000;
   const hasExpiredImg = state.items.some((i) => i.image_path && !getCachedSignedImageUrl(i.image_path));
   if (stale || hasExpiredImg) {
     refreshShoppingAndSettingsSilently().catch(() => {});
+  }
+  if (state.activeTab === "outlet" && Date.now() - state.lastOutletSyncAt > 5 * 60_000) {
+    refreshOutletSilently().catch(() => {});
   }
 });
 

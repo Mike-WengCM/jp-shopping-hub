@@ -1,6 +1,6 @@
 import JSZip from "https://esm.sh/jszip@3.10.1";
 import { STORAGE_BUCKET } from "./supabaseClient.js";
-import { runWithConcurrency } from "./utils.js";
+import { canonicalizeProductUrl, runWithConcurrency } from "./utils.js";
 
 const TRANSFER_CONCURRENCY = 4;
 const INSERT_BATCH_SIZE = 50;
@@ -74,7 +74,21 @@ export async function exportBackupZip(supabase, items, settings, onProgress = nu
   return exportedItems.length;
 }
 
-export async function importBackupZip(supabase, file, userId, overrideTripName = "", onProgress = null) {
+function buildItemDedupKey(tripName, title, productUrl) {
+  const trip = String(tripName || "").trim().toLowerCase();
+  const name = String(title || "未命名商品").trim().toLowerCase();
+  const urlKey = canonicalizeProductUrl(productUrl) || "";
+  return `${trip}||${name}||${urlKey}`;
+}
+
+export async function importBackupZip(
+  supabase,
+  file,
+  userId,
+  overrideTripName = "",
+  onProgress = null,
+  existingItems = []
+) {
   const zip = await JSZip.loadAsync(file);
   const itemsEntry = zip.file("shopping_items.json");
   if (!itemsEntry) {
@@ -87,52 +101,82 @@ export async function importBackupZip(supabase, file, userId, overrideTripName =
     throw new Error("shopping_items.json 格式不正確");
   }
 
-  const total = rawItems.length;
+  const existingKeys = new Set(
+    (existingItems || []).map((it) => buildItemDedupKey(it.trip_name, it.title, it.product_url))
+  );
+  const itemsToImport = [];
+  let skipped = 0;
+
+  for (const row of rawItems) {
+    const tripName = overrideTripName.trim() || row.trip_name || "2026 日本行";
+    const title = row.title || "未命名商品";
+    const key = buildItemDedupKey(tripName, title, row.product_url);
+    if (existingKeys.has(key)) {
+      skipped += 1;
+      continue;
+    }
+    existingKeys.add(key);
+    itemsToImport.push({ ...row, _resolvedTrip: tripName, _resolvedTitle: title });
+  }
+
+  const total = itemsToImport.length;
   let done = 0;
   onProgress?.({ phase: "import", done: 0, total });
 
-  const payloads = await runWithConcurrency(rawItems, TRANSFER_CONCURRENCY, async (row) => {
-    let uploadedPath = "";
-    if (row.image_zip_file) {
-      const imgFile = zip.file(row.image_zip_file);
-      if (imgFile) {
-        const blob = await imgFile.async("blob");
-        const ext = row.image_zip_file.split(".").pop()?.toLowerCase() || "webp";
-        const contentType = ext === "png" ? "image/png" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "image/webp";
-        const newPath = `${userId}/${crypto.randomUUID()}.${ext}`;
-        const { error: upErr } = await supabase.storage
-          .from(STORAGE_BUCKET)
-          .upload(newPath, blob, { contentType, upsert: false });
-        if (!upErr) {
-          uploadedPath = newPath;
+  const uploadedPaths = [];
+  let payloads = [];
+  try {
+    payloads = await runWithConcurrency(itemsToImport, TRANSFER_CONCURRENCY, async (row) => {
+      let uploadedPath = "";
+      if (row.image_zip_file) {
+        const imgFile = zip.file(row.image_zip_file);
+        if (imgFile) {
+          const blob = await imgFile.async("blob");
+          const ext = row.image_zip_file.split(".").pop()?.toLowerCase() || "webp";
+          const contentType =
+            ext === "png" ? "image/png" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "image/webp";
+          const newPath = `${userId}/${crypto.randomUUID()}.${ext}`;
+          const { error: upErr } = await supabase.storage
+            .from(STORAGE_BUCKET)
+            .upload(newPath, blob, { contentType, upsert: false });
+          if (!upErr) {
+            uploadedPath = newPath;
+            uploadedPaths.push(newPath);
+          }
         }
       }
+
+      done += 1;
+      onProgress?.({ phase: "import", done, total });
+
+      return {
+        trip_name: row._resolvedTrip,
+        title: row._resolvedTitle,
+        image_path: uploadedPath,
+        image_url: row.image_url || "",
+        product_url: row.product_url || "",
+        category: row.category || "其他",
+        price_jpy: typeof row.price_jpy === "number" ? row.price_jpy : null,
+        quantity: Math.max(1, Number(row.quantity) || 1),
+        owner_name: row.owner_name || "",
+        note: row.note || "",
+        is_bought: Boolean(row.is_bought),
+        bought_at: row.is_bought ? (row.bought_at || new Date().toISOString()) : null,
+        created_by: userId,
+      };
+    });
+
+    for (let i = 0; i < payloads.length; i += INSERT_BATCH_SIZE) {
+      const chunk = payloads.slice(i, i + INSERT_BATCH_SIZE);
+      const { error: insErr } = await supabase.from("jp_shopping_items").insert(chunk);
+      if (insErr) throw insErr;
     }
-
-    done += 1;
-    onProgress?.({ phase: "import", done, total });
-
-    return {
-      trip_name: overrideTripName.trim() || row.trip_name || "2026 日本行",
-      title: row.title || "未命名商品",
-      image_path: uploadedPath,
-      image_url: row.image_url || "",
-      product_url: row.product_url || "",
-      category: row.category || "其他",
-      price_jpy: typeof row.price_jpy === "number" ? row.price_jpy : null,
-      quantity: Math.max(1, Number(row.quantity) || 1),
-      owner_name: row.owner_name || "",
-      note: row.note || "",
-      is_bought: Boolean(row.is_bought),
-      bought_at: row.is_bought ? (row.bought_at || new Date().toISOString()) : null,
-      created_by: userId,
-    };
-  });
-
-  for (let i = 0; i < payloads.length; i += INSERT_BATCH_SIZE) {
-    const chunk = payloads.slice(i, i + INSERT_BATCH_SIZE);
-    const { error: insErr } = await supabase.from("jp_shopping_items").insert(chunk);
-    if (insErr) throw insErr;
+  } catch (err) {
+    for (let i = 0; i < uploadedPaths.length; i += 100) {
+      const chunk = uploadedPaths.slice(i, i + 100);
+      await supabase.storage.from(STORAGE_BUCKET).remove(chunk).catch(() => {});
+    }
+    throw err;
   }
 
   const settingsEntry = zip.file("settings.json");
@@ -150,12 +194,13 @@ export async function importBackupZip(supabase, file, userId, overrideTripName =
     }
   }
 
-  return payloads.length;
+  return { imported: payloads.length, skipped };
 }
 
 function csvCell(value) {
-  const str = String(value ?? "");
-  return `"${str.replaceAll('"', '""')}"`;
+  const raw = String(value ?? "");
+  const safe = typeof value !== "number" && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replaceAll('"', '""')}"`;
 }
 
 export function exportShoppingCsv(items, jpyRate) {

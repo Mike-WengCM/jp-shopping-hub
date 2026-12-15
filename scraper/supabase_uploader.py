@@ -1,5 +1,6 @@
 """Supabase REST synchronization for Outlet products and price change history."""
 
+from datetime import timedelta
 from typing import Iterable
 
 import requests
@@ -12,8 +13,9 @@ from utils import canonical_url, get_logger, now_taipei
 logger = get_logger("supabase_uploader")
 
 BATCH_SIZE = 100
-DEACTIVATE_CHUNK_SIZE = 40
+DEACTIVATE_CHUNK_SIZE = 15
 FETCH_PAGE_SIZE = 1000
+PRICE_CHANGE_RETENTION_DAYS = 90
 
 
 def _chunked(items: list, size: int) -> Iterable[list]:
@@ -140,6 +142,26 @@ class SupabaseUploader:
             )
             resp.raise_for_status()
 
+    def _prune_old_price_changes(
+        self,
+        session: requests.Session,
+        retention_days: int = PRICE_CHANGE_RETENTION_DAYS,
+    ) -> None:
+        if retention_days <= 0:
+            return
+        cutoff = (now_taipei() - timedelta(days=retention_days)).isoformat()
+        endpoint = f"{self.supabase_url}/rest/v1/jp_outlet_price_changes"
+        try:
+            resp = session.delete(
+                endpoint,
+                headers=self._headers(),
+                params={"recorded_at": f"lt.{cutoff}"},
+                timeout=20,
+            )
+            resp.raise_for_status()
+        except Exception as exc:
+            logger.warning("清理超過 %d 天價格異動紀錄失敗（不影響本次同步）: %s", retention_days, exc)
+
     def sync_run(
         self,
         products: list[Product],
@@ -207,6 +229,8 @@ class SupabaseUploader:
                         timeout=30,
                     )
                     resp.raise_for_status()
+
+            self._prune_old_price_changes(session)
 
             logger.info(
                 "已同步至 Supabase [%s]：%d 筆商品、%d 筆下架標記、%d 筆價格異動。",

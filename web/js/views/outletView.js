@@ -77,7 +77,24 @@ export function renderOutletResultsHtml(products) {
     return `<div class="empty-state">目前尚無符合的 Outlet 商品資料（可調整篩選條件或確認爬蟲已同步）。</div>`;
   }
   const addedUrlSet = getAddedOutletUrlSet();
-  return `<div class="outlet-grid">${products.map((p) => renderOutletCard(p, addedUrlSet)).join("")}</div>`;
+  const limit = Math.max(60, Number(state.outletVisibleLimit) || 60);
+  const visible = products.slice(0, limit);
+  const remaining = products.length - visible.length;
+
+  return `
+    <div class="outlet-grid">${visible.map((p) => renderOutletCard(p, addedUrlSet)).join("")}</div>
+    ${
+      remaining > 0
+        ? `
+          <div class="outlet-load-more">
+            <button type="button" id="btn-outlet-load-more" class="btn">
+              載入更多商品（已顯示 ${visible.length} / ${products.length} 件，還有 ${remaining} 件）
+            </button>
+          </div>
+        `
+        : ""
+    }
+  `;
 }
 
 export function renderOutletTab() {

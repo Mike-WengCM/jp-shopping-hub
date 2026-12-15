@@ -30,12 +30,20 @@ export function renderShoppingSummaryHtml() {
 
 export function renderShoppingComposerMediaHtml() {
   const previewSrc = state.draftImagePreview || safeExternalUrl(state.draftImageUrl);
+  let statusHtml = "";
+  if (state.metaFetching) {
+    statusHtml = `<span class="composer-hint">正在讀取網址商品資訊...</span>`;
+  } else if (state.metaStatusText) {
+    const cls = state.metaStatusIsError ? "composer-meta-status is-error" : "composer-meta-status";
+    statusHtml = `<span class="${cls}">${escapeHtml(state.metaStatusText)}</span>`;
+  }
+
   return `
     <label class="btn" for="draft-file">
       選擇圖片 / 手機拍照
     </label>
     <input id="draft-file" type="file" accept="image/*" class="sr-only" />
-    ${state.metaFetching ? `<span class="composer-hint">正在讀取網址商品資訊...</span>` : ""}
+    ${statusHtml}
     ${
       previewSrc
         ? `
@@ -63,10 +71,10 @@ export function renderShoppingItemCard(item) {
   const imgSrc = getItemImageSrc(item);
   const extUrl = safeExternalUrl(item.product_url);
   const qty = Math.max(1, Number(item.quantity) || 1);
+  const busy = state.inFlightItemIds.has(item.id);
   const totalJpy = typeof item.price_jpy === "number" ? item.price_jpy * qty : null;
   const metaParts = [item.category || "其他"];
   if (item.owner_name) metaParts.push(item.owner_name);
-  if (qty > 1) metaParts.push(`數量 ${qty}`);
   if (item.trip_name) metaParts.push(item.trip_name);
 
   return `
@@ -80,21 +88,28 @@ export function renderShoppingItemCard(item) {
       </button>
       <div class="item-body">
         <h3 class="item-title">${escapeHtml(item.title)}</h3>
-        <p class="item-meta">${escapeHtml(metaParts.join(" · "))}</p>
+        <div class="item-meta-row">
+          <p class="item-meta">${escapeHtml(metaParts.join(" · "))}</p>
+          <div class="qty-stepper" role="group" aria-label="調整數量">
+            <button type="button" class="qty-step-btn" data-action="qty-dec" data-id="${escapeHtml(item.id)}" aria-label="減少數量" ${qty <= 1 || busy ? "disabled" : ""}>−</button>
+            <span class="qty-step-val num">數量 ${qty}</span>
+            <button type="button" class="qty-step-btn" data-action="qty-inc" data-id="${escapeHtml(item.id)}" aria-label="增加數量" ${busy ? "disabled" : ""}>＋</button>
+          </div>
+        </div>
         ${
           totalJpy !== null
             ? `<p class="item-price num">${formatJpy(totalJpy)}<span class="item-price-twd num">約 ${formatTwd(totalJpy, jpyRate)}</span></p>`
             : ""
         }
         ${item.note ? `<p class="item-note">${escapeHtml(item.note)}</p>` : ""}
-        <div class="item-actions">
-          <button type="button" class="check-btn ${item.is_bought ? "checked" : ""}" data-action="toggle-bought" data-id="${escapeHtml(item.id)}">
-            ${item.is_bought ? "✓ 已買到" : "標記已買"}
-          </button>
-          <button type="button" class="btn btn-ghost" data-action="edit-item" data-id="${escapeHtml(item.id)}">編輯</button>
-          ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">原網址</a>` : ""}
-          <button type="button" class="btn btn-ghost" data-action="delete-item" data-id="${escapeHtml(item.id)}" style="color:var(--danger)">刪除</button>
-        </div>
+      </div>
+      <div class="item-actions">
+        <button type="button" class="check-btn ${item.is_bought ? "checked" : ""}" data-action="toggle-bought" data-id="${escapeHtml(item.id)}" ${busy ? "disabled" : ""}>
+          ${item.is_bought ? "✓ 已買到" : "標記已買"}
+        </button>
+        <button type="button" class="btn btn-ghost" data-action="edit-item" data-id="${escapeHtml(item.id)}">編輯</button>
+        ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">原網址</a>` : ""}
+        <button type="button" class="btn btn-ghost btn-ghost-danger" data-action="delete-item" data-id="${escapeHtml(item.id)}" ${busy ? "disabled" : ""}>刪除</button>
       </div>
     </article>
   `;
@@ -180,13 +195,19 @@ export function renderShoppingTab() {
               placeholder="商品名稱（例如：EVE 止痛藥 藍色）"
               value="${escapeHtml(state.draftTitle)}"
             />
-            <input
-              id="draft-url"
-              type="url"
-              class="input"
-              placeholder="貼上商品網址（自動抓標題與封面圖）"
-              value="${escapeHtml(state.draftUrl)}"
-            />
+            <div class="url-input-row">
+              <input
+                id="draft-url"
+                type="text"
+                inputmode="url"
+                class="input"
+                placeholder="貼上商品網址或分享文字（自動抓標題與封面圖）"
+                value="${escapeHtml(state.draftUrl)}"
+              />
+              <button type="button" id="btn-refetch-meta" class="btn url-fetch-btn" ${state.metaFetching || !safeExternalUrl(state.draftUrl) ? "disabled" : ""}>
+                ${state.metaFetching ? "讀取中" : "重抓"}
+              </button>
+            </div>
           </div>
           <button type="submit" id="btn-save-draft" class="btn btn-primary" ${state.savingDraft ? "disabled" : ""}>
             ${state.savingDraft ? "儲存中..." : "＋ 加入清單"}
@@ -251,7 +272,7 @@ export function renderShoppingTab() {
       </form>
     </section>
 
-    <div class="toolbar">
+    <div class="toolbar" id="shopping-toolbar">
       <input id="shop-search" type="search" class="input input-search" placeholder="搜尋商品名稱或備註..." value="${escapeHtml(state.shopSearch)}" />
       <select id="shop-status-filter" class="select select-compact" aria-label="購買狀態">
         <option value="all" ${state.shopStatusFilter === "all" ? "selected" : ""}>全部狀態</option>
@@ -288,6 +309,18 @@ export function renderShoppingTab() {
           `
           : ""
       }
+      <select id="shop-sort" class="select select-compact" aria-label="排序方式">
+        <option value="default" ${state.shopSort === "default" ? "selected" : ""}>最新加入</option>
+        <option value="price_asc" ${state.shopSort === "price_asc" ? "selected" : ""}>金額由低到高</option>
+        <option value="price_desc" ${state.shopSort === "price_desc" ? "selected" : ""}>金額由高到低</option>
+        <option value="category" ${state.shopSort === "category" ? "selected" : ""}>依分類整理</option>
+      </select>
+      <button
+        type="button"
+        id="btn-reset-shop-filters"
+        class="btn btn-ghost"
+        ${hasActiveShoppingFilter() || state.shopSort !== "default" ? "" : "hidden"}
+      >清除篩選</button>
     </div>
 
     <div id="shopping-results">

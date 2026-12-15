@@ -75,6 +75,11 @@ class SupabaseUploaderTests(unittest.TestCase):
         self.assertEqual(session.get.call_count, 1)
         self.assertEqual(session.post.call_count, 2)
         self.assertEqual(session.patch.call_count, 1)
+        self.assertEqual(session.delete.call_count, 1)
+
+        delete_call = session.delete.call_args_list[0]
+        self.assertIn("jp_outlet_price_changes", delete_call.args[0])
+        self.assertTrue(delete_call.kwargs["params"]["recorded_at"].startswith("lt."))
 
         products_call = session.post.call_args_list[0]
         self.assertIn("jp_outlet_products", products_call.args[0])
@@ -97,6 +102,17 @@ class SupabaseUploaderTests(unittest.TestCase):
             changes_call.kwargs["json"][0]["image_url"],
             "https://cdn.example.com/bag-1.jpg",
         )
+
+    def test_deactivate_stale_products_uses_small_chunks(self):
+        session = MagicMock()
+        uploader = SupabaseUploader(
+            supabase_url="https://demo.supabase.co",
+            service_role_key="service-secret",
+            session=session,
+        )
+        stale = [f"https://example.com/products/item-{i}" for i in range(32)]
+        uploader._deactivate_stale_products(session, stale)
+        self.assertEqual(session.patch.call_count, 3)
 
     def test_fetch_active_keys_paginates_beyond_1000_rows(self):
         session = MagicMock()

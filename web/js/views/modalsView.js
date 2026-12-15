@@ -56,49 +56,55 @@ export function renderModals() {
           </div>
           <form id="edit-form">
             <div class="field-group">
-              <label class="field-label">商品名稱</label>
-              <input name="title" type="text" class="input" value="${escapeHtml(draft.title)}" required />
+              <label class="field-label" for="edit-title">商品名稱</label>
+              <input id="edit-title" name="title" type="text" class="input" value="${escapeHtml(draft.title)}" required />
             </div>
             <div class="field-group">
-              <label class="field-label">商品網址</label>
-              <input name="product_url" type="url" class="input" value="${escapeHtml(draft.product_url)}" />
+              <label class="field-label" for="edit-url">商品網址</label>
+              <div class="url-input-row">
+                <input id="edit-url" name="product_url" type="text" inputmode="url" class="input" value="${escapeHtml(draft.product_url)}" />
+                <button type="button" id="btn-edit-fetch-meta" class="btn url-fetch-btn" ${state.editMetaFetching || !safeExternalUrl(draft.product_url) ? "disabled" : ""}>
+                  ${state.editMetaFetching ? "讀取中" : "讀取"}
+                </button>
+              </div>
             </div>
             <div class="extra-grid" style="margin-bottom:14px;">
               <div>
-                <label class="field-label">分類</label>
-                <select name="category" class="select">
+                <label class="field-label" for="edit-category">分類</label>
+                <select id="edit-category" name="category" class="select">
                   ${categories.map((c) => `<option value="${escapeHtml(c)}" ${draft.category === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}
                 </select>
               </div>
               <div>
-                <label class="field-label">誰要買</label>
-                <input name="owner_name" type="text" list="edit-owners-datalist" class="input" value="${escapeHtml(draft.owner_name)}" />
+                <label class="field-label" for="edit-owner">誰要買</label>
+                <input id="edit-owner" name="owner_name" type="text" list="edit-owners-datalist" class="input" value="${escapeHtml(draft.owner_name)}" />
                 <datalist id="edit-owners-datalist">
                   ${owners.map((o) => `<option value="${escapeHtml(o)}"></option>`).join("")}
                 </datalist>
               </div>
               <div>
-                <label class="field-label">日幣單價</label>
-                <input name="price_jpy" type="number" min="0" step="1" class="input" value="${escapeHtml(draft.price_jpy)}" />
+                <label class="field-label" for="edit-price">日幣單價</label>
+                <input id="edit-price" name="price_jpy" type="number" min="0" step="1" class="input" value="${escapeHtml(draft.price_jpy)}" />
               </div>
               <div>
-                <label class="field-label">數量</label>
-                <input name="quantity" type="number" min="1" step="1" class="input" value="${escapeHtml(draft.quantity)}" />
+                <label class="field-label" for="edit-qty">數量</label>
+                <input id="edit-qty" name="quantity" type="number" min="1" step="1" class="input" value="${escapeHtml(draft.quantity)}" />
               </div>
             </div>
             <div class="field-group">
-              <label class="field-label">旅程標籤</label>
-              <input name="trip_name" type="text" class="input" value="${escapeHtml(draft.trip_name)}" />
+              <label class="field-label" for="edit-trip">旅程標籤</label>
+              <input id="edit-trip" name="trip_name" type="text" class="input" value="${escapeHtml(draft.trip_name)}" />
             </div>
             <div class="field-group">
-              <label class="field-label">備註</label>
-              <textarea name="note" class="textarea">${escapeHtml(draft.note)}</textarea>
+              <label class="field-label" for="edit-note">備註</label>
+              <textarea id="edit-note" name="note" class="textarea">${escapeHtml(draft.note)}</textarea>
             </div>
             <div class="field-group">
-              <label class="field-label">商品圖片</label>
+              <label class="field-label" for="edit-file">商品圖片</label>
               <div class="composer-media-row" id="edit-media-row" style="margin-top:0;">
                 ${renderEditMediaRowHtml()}
               </div>
+              <p class="help-text">支援 Ctrl+V 直接貼上截圖替換圖片。</p>
             </div>
             <button type="submit" id="btn-save-edit" class="btn btn-primary" style="width:100%" ${state.savingEdit ? "disabled" : ""}>
               ${state.savingEdit ? "儲存中..." : "儲存變更"}

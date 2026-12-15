@@ -53,6 +53,12 @@ export const state = {
   shopCategoryFilter: "all",
   shopOwnerFilter: "all",
   shopTripFilter: "all",
+  shopSort: "default", // default | price_asc | price_desc | category
+  inFlightItemIds: new Set(),
+
+  // Connectivity / offline cache
+  isOffline: typeof navigator !== "undefined" ? !navigator.onLine : false,
+  usingOfflineCache: false,
 
   // Composer state
   draftTitle: "",
@@ -68,6 +74,9 @@ export const state = {
   draftImagePreview: "",
   draftImageUrl: "",
   metaFetching: false,
+  metaStatusText: "",
+  metaStatusIsError: false,
+  metaRequestSeq: 0,
   lastFetchedMetaUrl: "",
   savingDraft: false,
 
@@ -81,6 +90,8 @@ export const state = {
   outletChangeFilter: "all", // all | drop | restock | new
   outletSearch: "",
   outletSort: "default",
+  outletVisibleLimit: 60,
+  lastOutletSyncAt: 0,
   addingOutletUrl: "",
 
   // Modals
@@ -90,7 +101,9 @@ export const state = {
   editImageFile: null,
   editImagePreview: "",
   removeEditImage: false,
+  editMetaFetching: false,
   savingEdit: false,
+  lastFocusBeforeModal: null,
 
   // Backup busy flags
   backupBusy: false,
@@ -159,6 +172,9 @@ export function resetDraft() {
   state.draftImagePreview = "";
   state.draftImageUrl = "";
   state.metaFetching = false;
+  state.metaStatusText = "";
+  state.metaStatusIsError = false;
+  state.metaRequestSeq += 1;
   state.lastFetchedMetaUrl = "";
 }
 
@@ -169,17 +185,22 @@ export function resetSessionState() {
   state.items = [];
   state.outletProducts = [];
   state.outletChanges = [];
+  state.inFlightItemIds = new Set();
+  state.usingOfflineCache = false;
   state.lightbox = null;
   state.editingItem = null;
   state.editingDraft = null;
   state.editImageFile = null;
   state.editImagePreview = "";
   state.removeEditImage = false;
+  state.editMetaFetching = false;
   state.savingEdit = false;
   state.savingDraft = false;
+  state.lastFocusBeforeModal = null;
   state.draftTrip = "";
   state.settingsDirty = false;
   state.lastSyncAt = 0;
+  state.lastOutletSyncAt = 0;
 }
 
 export function getItemImageSrc(item) {
@@ -212,9 +233,35 @@ export function hasActiveShoppingFilter() {
   );
 }
 
+export function sortShoppingItemsList(items) {
+  const list = [...items];
+  list.sort((a, b) => {
+    if (Boolean(a.is_bought) !== Boolean(b.is_bought)) {
+      return a.is_bought ? 1 : -1;
+    }
+    if (state.shopSort === "price_asc") {
+      const pa = typeof a.price_jpy === "number" ? a.price_jpy * Math.max(1, Number(a.quantity) || 1) : 9e12;
+      const pb = typeof b.price_jpy === "number" ? b.price_jpy * Math.max(1, Number(b.quantity) || 1) : 9e12;
+      if (pa !== pb) return pa - pb;
+    } else if (state.shopSort === "price_desc") {
+      const pa = typeof a.price_jpy === "number" ? a.price_jpy * Math.max(1, Number(a.quantity) || 1) : -1;
+      const pb = typeof b.price_jpy === "number" ? b.price_jpy * Math.max(1, Number(b.quantity) || 1) : -1;
+      if (pa !== pb) return pb - pa;
+    } else if (state.shopSort === "category") {
+      const cmp = String(a.category || "其他").localeCompare(String(b.category || "其他"), "zh-Hant");
+      if (cmp !== 0) return cmp;
+    }
+    const ta = String(a.created_at || "");
+    const tb = String(b.created_at || "");
+    if (ta !== tb) return tb.localeCompare(ta);
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+  return list;
+}
+
 export function getFilteredShoppingItems() {
   const kw = state.shopSearch.trim().toLowerCase();
-  return state.items.filter((item) => {
+  const filtered = state.items.filter((item) => {
     if (state.shopStatusFilter === "pending" && item.is_bought) return false;
     if (state.shopStatusFilter === "bought" && !item.is_bought) return false;
     if (state.shopCategoryFilter !== "all" && item.category !== state.shopCategoryFilter) return false;
@@ -226,6 +273,37 @@ export function getFilteredShoppingItems() {
     }
     return true;
   });
+  return sortShoppingItemsList(filtered);
+}
+
+const OFFLINE_CACHE_PREFIX = "jp_shop_offline_cache_v1_";
+
+export function saveOfflineCache(userId) {
+  if (!userId) return;
+  try {
+    const payload = {
+      savedAt: Date.now(),
+      settings: state.settings,
+      items: state.items,
+      outletProducts: state.outletProducts,
+      outletChanges: state.outletChanges,
+    };
+    localStorage.setItem(`${OFFLINE_CACHE_PREFIX}${userId}`, JSON.stringify(payload));
+  } catch {
+    // Ignore localStorage quota exceeded errors.
+  }
+}
+
+export function loadOfflineCache(userId) {
+  if (!userId) return null;
+  try {
+    const raw = localStorage.getItem(`${OFFLINE_CACHE_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 export function getFilteredOutletProducts() {

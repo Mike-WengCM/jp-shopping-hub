@@ -15,6 +15,7 @@ web/config.local.js
 scraper/*.csv
 scraper/price_history_coach.json
 scraper/discovered_urls_coach.json
+scraper/logs/
 *.log
 
 # OS / Editor

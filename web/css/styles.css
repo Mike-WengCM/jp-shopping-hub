@@ -89,6 +89,7 @@ select,
 textarea {
   font-family: inherit;
   font-size: var(--text-body);
+  line-height: 1.4;
   color: inherit;
 }
 
@@ -251,10 +252,18 @@ a:hover {
   color: var(--text-main);
   font-size: var(--text-sm);
   font-weight: 600;
+  line-height: 1.2;
   padding: 8px 14px;
   border-radius: var(--radius-sm);
   min-height: 38px;
+  white-space: nowrap;
+  text-decoration: none;
   transition: background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out;
+}
+
+a.btn:hover,
+a.btn:focus-visible {
+  text-decoration: none;
 }
 
 .btn:hover:not(:disabled) {
@@ -308,6 +317,15 @@ a:hover {
 .btn-ghost:hover:not(:disabled) {
   background: var(--bg-subtle);
   color: var(--text-main);
+}
+
+.btn-ghost-danger {
+  color: var(--danger);
+}
+
+.btn-ghost-danger:hover:not(:disabled) {
+  background: var(--danger-tint);
+  color: var(--danger);
 }
 
 /* Panels / Surfaces */
@@ -472,6 +490,42 @@ a:hover {
   gap: 10px;
 }
 
+.url-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.url-input-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.url-fetch-btn {
+  padding: 6px 12px;
+  flex-shrink: 0;
+}
+
+.composer-meta-status {
+  font-size: var(--text-sm);
+  color: var(--accent);
+}
+
+.composer-meta-status.is-error {
+  color: var(--danger);
+}
+
+.offline-banner {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-tint);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
 .composer-media-row {
   display: flex;
   flex-wrap: wrap;
@@ -597,8 +651,11 @@ a:hover {
 }
 
 .item-card {
-  display: flex;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 10px;
+  align-items: start;
   padding: 12px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
@@ -638,7 +695,6 @@ a:hover {
 }
 
 .item-body {
-  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -657,10 +713,61 @@ a:hover {
   color: var(--text-muted);
 }
 
+.item-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
 .item-meta {
   margin: 0;
   font-size: var(--text-sm);
   color: var(--text-muted);
+}
+
+.qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-page);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.qty-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.qty-step-btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-main);
+}
+
+.qty-step-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.qty-step-val {
+  padding: 0 6px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
 }
 
 .item-price {
@@ -685,21 +792,36 @@ a:hover {
 }
 
 .item-actions {
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: auto;
-  padding-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.item-actions .btn,
+.item-actions .check-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.item-actions .btn-ghost-danger {
+  margin-left: auto;
 }
 
 .check-btn {
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text-main);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  padding: 5px 10px;
   border-radius: var(--radius-sm);
   transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
 }
@@ -934,6 +1056,12 @@ body.modal-open {
 
 .outlet-actions .btn {
   flex: 1;
+}
+
+.outlet-load-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 18px;
 }
 
 /* Price Changes Table */

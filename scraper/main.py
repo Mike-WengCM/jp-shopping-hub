@@ -50,7 +50,7 @@ def run_job(
     shared_targets: list[ScrapeTarget] | None = None,
     shared_excluded_urls: set[str] | None = None,
     shared_watchlist: list[WatchItem] | None = None,
-) -> None:
+) -> bool:
     """Execute one full scrape for a single brand: compare prices, export CSV, upload Sheets, notify."""
     label = BRAND_LABELS[brand_key]
     client = sheets_client or GoogleSheetsClient()
@@ -94,7 +94,7 @@ def run_job(
             args = (result.empty_targets, result.discovered_promos, watchlist, label)
             send_telegram_notification([], empty_report, *args)
             send_discord_notification([], empty_report, *args)
-        return
+        return True
 
     report = compare_and_update_prices(
         products,
@@ -103,14 +103,18 @@ def run_job(
     )
     save_to_csv(products, OUTPUT_CSVS[brand_key])
     client.upload_products(products, report, brand_key)
+    supabase_ok = True
     try:
         SupabaseUploader().sync_run(products, report, brand_key)
     except Exception as exc:
+        supabase_ok = False
         logger.warning("%s Supabase 同步失敗（不影響試算表與通知）: %s", label, exc)
+        send_error_notification(f"{label} (Supabase 同步)", str(exc))
     args = (result.empty_targets, result.discovered_promos, watchlist, label)
     send_telegram_notification(products, report, *args)
     send_discord_notification(products, report, *args)
     logger.info("========== %s 爬蟲任務執行完成 ==========", label)
+    return supabase_ok
 
 
 def run_brands(brand_keys: list[str]) -> bool:
@@ -123,13 +127,15 @@ def run_brands(brand_keys: list[str]) -> bool:
     all_ok = True
     for key in brand_keys:
         try:
-            run_job(
+            job_ok = run_job(
                 key,
                 sheets_client=client,
                 shared_targets=shared_targets,
                 shared_excluded_urls=shared_excluded_urls,
                 shared_watchlist=shared_watchlist,
             )
+            if not job_ok:
+                all_ok = False
         except Exception as exc:  # one brand failing must not block the other
             all_ok = False
             logger.exception("%s 任務失敗: %s", BRAND_LABELS[key], exc)
