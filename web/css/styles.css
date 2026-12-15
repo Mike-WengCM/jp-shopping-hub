@@ -1064,6 +1064,15 @@ body.modal-open {
   margin-top: 18px;
 }
 
+.outlet-owner-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
 /* Price Changes Table */
 .table-wrap {
   overflow-x: auto;

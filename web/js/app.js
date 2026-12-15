@@ -16,6 +16,7 @@ import {
   resetSessionState,
   revokeDraftPreview,
   revokeEditPreview,
+  saveDefaultOwner,
   saveOfflineCache,
   sortShoppingItemsList,
   state,
@@ -916,6 +917,7 @@ async function handleAddOutletToList(outletUrlKey) {
   state.addingOutletUrl = outletUrlKey;
   updateOutletResults();
   try {
+    const ownerName = state.draftOwner || state.settings.owners[0] || "";
     const payload = {
       trip_name: state.settings.active_trip || "2026 日本行",
       title: `${prod.brand}｜${prod.name}`,
@@ -925,7 +927,7 @@ async function handleAddOutletToList(outletUrlKey) {
       category: "Outlet/服飾",
       price_jpy: typeof prod.sale_price === "number" ? prod.sale_price : null,
       quantity: 1,
-      owner_name: state.draftOwner || state.settings.owners[0] || "",
+      owner_name: ownerName,
       note: prod.category ? `分類：${prod.category}` : "",
       is_bought: false,
       created_by: state.session.user.id,
@@ -938,7 +940,8 @@ async function handleAddOutletToList(outletUrlKey) {
     if (error) throw error;
     state.items = sortShoppingItemsList([data, ...state.items]);
     saveOfflineCache(state.session.user.id);
-    showToast(`已將「${prod.name}」加入購物清單`);
+    const ownerNote = ownerName ? `（${ownerName}）` : "";
+    showToast(`已將「${prod.name}」加入購物清單${ownerNote}`);
   } catch (err) {
     showToast(`加入失敗：${err.message || err}`, true);
   } finally {
@@ -1559,6 +1562,7 @@ function bindGlobalEventsOnce() {
 
     if (target.dataset.pickOwner) {
       state.draftOwner = target.dataset.pickOwner;
+      saveDefaultOwner(state.session?.user?.id, state.draftOwner);
       document.querySelectorAll("[data-pick-owner]").forEach((btn) => {
         btn.setAttribute("aria-pressed", btn.dataset.pickOwner === state.draftOwner ? "true" : "false");
       });
@@ -1872,6 +1876,9 @@ function bindGlobalEventsOnce() {
       state.outletOnlyInStock = el.checked;
       state.outletVisibleLimit = 60;
       updateOutletResults();
+    } else if (el.id === "outlet-default-owner") {
+      state.draftOwner = el.value;
+      saveDefaultOwner(state.session?.user?.id, state.draftOwner);
     } else if (el.id === "set-sync-pending-trip") {
       state.settingsSyncPendingTrip = el.checked;
     } else if (el.closest("#edit-form") && state.editingDraft && el.name) {

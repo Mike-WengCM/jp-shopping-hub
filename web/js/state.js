@@ -126,6 +126,26 @@ export function syncSettingsDraftFromState(force = false) {
   state.settingsDirty = false;
 }
 
+const DEFAULT_OWNER_KEY_PREFIX = "jp_shop_default_owner_v1_";
+
+export function getSavedDefaultOwner(userId) {
+  if (!userId) return "";
+  try {
+    return localStorage.getItem(`${DEFAULT_OWNER_KEY_PREFIX}${userId}`) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveDefaultOwner(userId, owner) {
+  if (!userId || !owner) return;
+  try {
+    localStorage.setItem(`${DEFAULT_OWNER_KEY_PREFIX}${userId}`, owner);
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
 export function applyLoadedSettings(rawValue) {
   const val = rawValue && typeof rawValue === "object" ? rawValue : {};
   const jpyRate = Number(val.jpy_rate);
@@ -140,7 +160,10 @@ export function applyLoadedSettings(rawValue) {
     categories,
   };
 
-  if (!owners.includes(state.draftOwner)) {
+  const savedOwner = getSavedDefaultOwner(state.session?.user?.id);
+  if (savedOwner && owners.includes(savedOwner)) {
+    state.draftOwner = savedOwner;
+  } else if (!owners.includes(state.draftOwner)) {
     state.draftOwner = owners[0];
   }
   if (!categories.includes(state.draftCategory)) {

@@ -121,6 +121,17 @@ export function renderOutletTab() {
         <button type="button" class="nav-tab" id="outlet-products-tab-btn" data-outlet-mode="products" aria-selected="${state.outletMode === "products"}">商品牆 (${products.length})</button>
         <button type="button" class="nav-tab" data-outlet-mode="changes" aria-selected="${state.outletMode === "changes"}">價格異動紀錄 (${state.outletChanges.length})</button>
       </div>
+      <label class="outlet-owner-control" for="outlet-default-owner">
+        <span>＋清單歸屬</span>
+        <select id="outlet-default-owner" class="select select-compact" aria-label="Outlet 加入購物清單對象">
+          ${state.settings.owners
+            .map(
+              (o) =>
+                `<option value="${escapeHtml(o)}" ${state.draftOwner === o ? "selected" : ""}>${escapeHtml(o)}</option>`
+            )
+            .join("")}
+        </select>
+      </label>
     </div>
 
     ${
