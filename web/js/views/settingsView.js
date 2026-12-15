@@ -75,6 +75,10 @@ export function renderSettingsTab() {
           <div class="field-group">
             <label class="field-label" for="set-trip">預設旅程名稱</label>
             <input id="set-trip" name="active_trip" type="text" class="input" value="${escapeHtml(state.settingsDraftTrip)}" required />
+            <label style="display:inline-flex;align-items:center;gap:6px;margin-top:4px;font-size:var(--text-sm);color:var(--text-muted);cursor:pointer;">
+              <input id="set-sync-pending-trip" type="checkbox" ${state.settingsSyncPendingTrip ? "checked" : ""} />
+              變更旅程名稱時，同步更新所有「待購買」商品的旅程標籤（不影響已購買紀錄）
+            </label>
           </div>
 
           ${renderTagEditor({

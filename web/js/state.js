@@ -39,6 +39,7 @@ export const state = {
   // Settings draft (tag chips + rate/trip)
   settingsDraftRate: String(DEFAULT_SETTINGS.jpy_rate),
   settingsDraftTrip: DEFAULT_SETTINGS.active_trip,
+  settingsSyncPendingTrip: true,
   settingsDraftOwners: [...DEFAULT_SETTINGS.owners],
   settingsDraftCategories: [...DEFAULT_SETTINGS.categories],
   settingsOwnerInput: "",
@@ -78,6 +79,7 @@ export const state = {
   metaStatusIsError: false,
   metaRequestSeq: 0,
   lastFetchedMetaUrl: "",
+  autoFilledMeta: { title: "", imageUrl: "", priceJpy: "" },
   savingDraft: false,
 
   // Outlet data
@@ -102,6 +104,7 @@ export const state = {
   editImagePreview: "",
   removeEditImage: false,
   editMetaFetching: false,
+  editAutoFilledMeta: { title: "", imageUrl: "", priceJpy: "" },
   savingEdit: false,
   lastFocusBeforeModal: null,
 
@@ -176,6 +179,7 @@ export function resetDraft() {
   state.metaStatusIsError = false;
   state.metaRequestSeq += 1;
   state.lastFetchedMetaUrl = "";
+  state.autoFilledMeta = { title: "", imageUrl: "", priceJpy: "" };
 }
 
 export function resetSessionState() {

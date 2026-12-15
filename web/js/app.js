@@ -361,6 +361,26 @@ function syncEditFetchBtn() {
   btn.textContent = state.editMetaFetching ? "讀取中" : "讀取";
 }
 
+function clearStaleAutoFilledDraftFields() {
+  if (state.autoFilledMeta.title && state.draftTitle.trim() === state.autoFilledMeta.title) {
+    state.draftTitle = "";
+    const titleEl = document.getElementById("draft-title");
+    if (titleEl && titleEl.value.trim() === state.autoFilledMeta.title) titleEl.value = "";
+    state.autoFilledMeta.title = "";
+  }
+  if (!state.draftImageFile && state.autoFilledMeta.imageUrl && state.draftImageUrl === state.autoFilledMeta.imageUrl) {
+    state.draftImageUrl = "";
+    state.autoFilledMeta.imageUrl = "";
+  }
+  if (state.autoFilledMeta.priceJpy && state.draftPriceJpy.trim() === state.autoFilledMeta.priceJpy) {
+    state.draftPriceJpy = "";
+    const priceEl = document.getElementById("draft-price");
+    if (priceEl && priceEl.value.trim() === state.autoFilledMeta.priceJpy) priceEl.value = "";
+    state.autoFilledMeta.priceJpy = "";
+    updateDraftTwdHint();
+  }
+}
+
 async function handleFetchUrlMeta(rawUrl, { force = false } = {}) {
   const cleanUrl = safeExternalUrl(rawUrl);
   if (!cleanUrl || (!force && cleanUrl === state.lastFetchedMetaUrl)) return;
@@ -368,6 +388,7 @@ async function handleFetchUrlMeta(rawUrl, { force = false } = {}) {
   const supabase = getSupabase();
   if (!supabase) return;
 
+  const urlChanged = Boolean(state.lastFetchedMetaUrl && cleanUrl !== state.lastFetchedMetaUrl);
   const reqSeq = ++state.metaRequestSeq;
   state.lastFetchedMetaUrl = cleanUrl;
   state.metaFetching = true;
@@ -383,38 +404,75 @@ async function handleFetchUrlMeta(rawUrl, { force = false } = {}) {
     if (reqSeq !== state.metaRequestSeq || safeExternalUrl(state.draftUrl) !== cleanUrl) {
       return;
     }
+
+    const canReplaceTitle =
+      !state.draftTitle.trim() ||
+      (Boolean(state.autoFilledMeta.title) && state.draftTitle.trim() === state.autoFilledMeta.title);
+    const canReplaceImage =
+      !state.draftImageFile &&
+      (!state.draftImageUrl ||
+        (Boolean(state.autoFilledMeta.imageUrl) && state.draftImageUrl === state.autoFilledMeta.imageUrl));
+    const canReplacePrice =
+      !state.draftPriceJpy.trim() ||
+      (Boolean(state.autoFilledMeta.priceJpy) && state.draftPriceJpy.trim() === state.autoFilledMeta.priceJpy);
+
     if (!error && data && data.ok) {
       const filled = [];
-      if (!state.draftTitle.trim() && data.title) {
-        state.draftTitle = String(data.title).trim();
-        const titleEl = document.getElementById("draft-title");
-        if (titleEl && !titleEl.value.trim()) titleEl.value = state.draftTitle;
-        filled.push("標題");
+      if (canReplaceTitle) {
+        const nextTitle = String(data.title || "").trim();
+        if (nextTitle) {
+          state.draftTitle = nextTitle;
+          state.autoFilledMeta.title = nextTitle;
+          const titleEl = document.getElementById("draft-title");
+          if (titleEl) titleEl.value = nextTitle;
+          filled.push("標題");
+        } else if (urlChanged) {
+          state.draftTitle = "";
+          state.autoFilledMeta.title = "";
+          const titleEl = document.getElementById("draft-title");
+          if (titleEl) titleEl.value = "";
+        }
       }
-      if (!state.draftImageFile && !state.draftImageUrl && data.image_url) {
+      if (canReplaceImage) {
         const safeImg = safeExternalUrl(data.image_url);
         if (safeImg) {
           state.draftImageUrl = safeImg;
+          state.autoFilledMeta.imageUrl = safeImg;
           filled.push("封面圖");
+        } else if (urlChanged) {
+          state.draftImageUrl = "";
+          state.autoFilledMeta.imageUrl = "";
         }
       }
-      if (!state.draftPriceJpy && typeof data.price_jpy === "number" && data.price_jpy > 0) {
-        state.draftPriceJpy = String(data.price_jpy);
-        const priceEl = document.getElementById("draft-price");
-        if (priceEl && !priceEl.value) priceEl.value = state.draftPriceJpy;
-        updateDraftTwdHint();
-        filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
+      if (canReplacePrice) {
+        if (typeof data.price_jpy === "number" && data.price_jpy > 0) {
+          const nextPrice = String(data.price_jpy);
+          state.draftPriceJpy = nextPrice;
+          state.autoFilledMeta.priceJpy = nextPrice;
+          const priceEl = document.getElementById("draft-price");
+          if (priceEl) priceEl.value = nextPrice;
+          updateDraftTwdHint();
+          filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
+        } else if (urlChanged) {
+          state.draftPriceJpy = "";
+          state.autoFilledMeta.priceJpy = "";
+          const priceEl = document.getElementById("draft-price");
+          if (priceEl) priceEl.value = "";
+          updateDraftTwdHint();
+        }
       }
       state.metaStatusText = filled.length
         ? `已帶入：${filled.join("、")}`
         : "已讀取網頁，但未偵測到可自動帶入的標題或圖片";
       state.metaStatusIsError = false;
     } else {
+      if (urlChanged) clearStaleAutoFilledDraftFields();
       state.metaStatusText = "無法自動讀取該網頁資訊，可按「重抓」或手動填寫";
       state.metaStatusIsError = true;
     }
   } catch {
     if (reqSeq === state.metaRequestSeq) {
+      if (urlChanged) clearStaleAutoFilledDraftFields();
       state.metaStatusText = "讀取網址失敗，仍可直接儲存網址";
       state.metaStatusIsError = true;
     }
@@ -444,6 +502,7 @@ async function handleEditFetchMeta() {
     if (urlInput) urlInput.value = extractedUrl;
     if (!draft.title.trim() && titleHint) {
       draft.title = titleHint;
+      state.editAutoFilledMeta.title = titleHint;
       const titleInput = document.getElementById("edit-title");
       if (titleInput) titleInput.value = titleHint;
     }
@@ -452,6 +511,7 @@ async function handleEditFetchMeta() {
   const supabase = getSupabase();
   if (!supabase) return;
 
+  const urlChangedFromOriginal = safeExternalUrl(editing.product_url) !== cleanUrl;
   state.editMetaFetching = true;
   syncEditFetchBtn();
   try {
@@ -461,24 +521,45 @@ async function handleEditFetchMeta() {
     if (!state.editingDraft || !state.editingItem) return;
     if (!error && data && data.ok) {
       const filled = [];
-      if (!draft.title.trim() && data.title) {
+      const curTitle = String(draft.title || "").trim();
+      const canReplaceTitle =
+        !curTitle ||
+        (Boolean(state.editAutoFilledMeta.title) && curTitle === state.editAutoFilledMeta.title) ||
+        (urlChangedFromOriginal && curTitle === String(editing.title || "").trim());
+      if (canReplaceTitle && data.title) {
         draft.title = String(data.title).trim();
+        state.editAutoFilledMeta.title = draft.title;
         const titleInput = document.getElementById("edit-title");
         if (titleInput) titleInput.value = draft.title;
         filled.push("標題");
       }
-      if (!String(draft.price_jpy ?? "").trim() && typeof data.price_jpy === "number" && data.price_jpy > 0) {
+
+      const curPrice = String(draft.price_jpy ?? "").trim();
+      const canReplacePrice =
+        !curPrice ||
+        (Boolean(state.editAutoFilledMeta.priceJpy) && curPrice === state.editAutoFilledMeta.priceJpy) ||
+        (urlChangedFromOriginal && curPrice === String(editing.price_jpy ?? "").trim());
+      if (canReplacePrice && typeof data.price_jpy === "number" && data.price_jpy > 0) {
         draft.price_jpy = String(data.price_jpy);
+        state.editAutoFilledMeta.priceJpy = draft.price_jpy;
         const priceInput = document.getElementById("edit-price");
         if (priceInput) priceInput.value = draft.price_jpy;
         filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
       }
-      if (!state.editImageFile && (!state.editImagePreview || state.removeEditImage) && data.image_url) {
+
+      const canReplaceImage =
+        !state.editImageFile &&
+        (!state.editImagePreview ||
+          state.removeEditImage ||
+          (Boolean(state.editAutoFilledMeta.imageUrl) && state.editImagePreview === state.editAutoFilledMeta.imageUrl) ||
+          (urlChangedFromOriginal && !editing.image_path && state.editImagePreview === safeExternalUrl(editing.image_url)));
+      if (canReplaceImage && data.image_url) {
         const safeImg = safeExternalUrl(data.image_url);
         if (safeImg) {
           editing.image_path = "";
           editing.image_url = safeImg;
           state.editImagePreview = safeImg;
+          state.editAutoFilledMeta.imageUrl = safeImg;
           state.removeEditImage = false;
           updateEditMediaRow();
           filled.push("封面圖");
@@ -688,6 +769,7 @@ async function openEditModal(item) {
   state.editImagePreview = await ensureItemImageFresh(item);
   state.removeEditImage = false;
   state.editMetaFetching = false;
+  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "" };
   renderModalRoot();
   requestAnimationFrame(() => document.getElementById("edit-title")?.focus());
 }
@@ -700,6 +782,7 @@ function closeEditModal() {
   state.editImagePreview = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
+  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "" };
   renderModalRoot();
   const prev = state.lastFocusBeforeModal;
   state.lastFocusBeforeModal = null;
@@ -964,18 +1047,44 @@ async function handleSaveSettings(e) {
     saveBtn.textContent = "儲存中...";
   }
 
+  const prevTrip = state.settings.active_trip;
+
   try {
     const { error } = await supabase
       .from("jp_app_settings")
       .upsert({ key: "app_config", value: nextSettings });
     if (error) throw error;
 
+    let syncedPendingCount = 0;
+    if (activeTrip !== prevTrip && state.settingsSyncPendingTrip) {
+      const pendingToSync = state.items.filter((it) => !it.is_bought && it.trip_name !== activeTrip);
+      if (pendingToSync.length > 0) {
+        const { error: syncErr } = await supabase
+          .from("jp_shopping_items")
+          .update({ trip_name: activeTrip })
+          .eq("is_bought", false);
+        if (syncErr) throw syncErr;
+
+        state.items = state.items.map((it) =>
+          it.is_bought ? it : { ...it, trip_name: activeTrip }
+        );
+        syncedPendingCount = pendingToSync.length;
+      }
+      if (state.shopTripFilter === prevTrip) {
+        state.shopTripFilter = activeTrip;
+      }
+    }
+
     state.settingsDirty = false;
     applyLoadedSettings(nextSettings);
     state.draftTrip = state.settings.active_trip;
     syncSettingsDraftFromState(true);
     saveOfflineCache(state.session?.user?.id);
-    showToast("全站設定已更新並同步給旅伴");
+    const syncNote =
+      syncedPendingCount > 0
+        ? `（已同步更新 ${syncedPendingCount} 筆待購買商品旅程）`
+        : "";
+    showToast(`全站設定已更新並同步給旅伴${syncNote}`);
     renderMainShell();
   } catch (err) {
     showToast(`儲存設定失敗：${err.message || err}`, true);
@@ -1643,10 +1752,14 @@ function bindGlobalEventsOnce() {
       const { url: extractedUrl, titleHint } = extractShareTextAndUrl(el.value);
       if (extractedUrl && extractedUrl !== el.value.trim()) {
         el.value = extractedUrl;
-        if (!state.draftTitle.trim() && titleHint) {
+        const canReplaceTitle =
+          !state.draftTitle.trim() ||
+          (Boolean(state.autoFilledMeta.title) && state.draftTitle.trim() === state.autoFilledMeta.title);
+        if (canReplaceTitle && titleHint) {
           state.draftTitle = titleHint;
+          state.autoFilledMeta.title = titleHint;
           const titleEl = document.getElementById("draft-title");
-          if (titleEl && !titleEl.value.trim()) titleEl.value = titleHint;
+          if (titleEl) titleEl.value = titleHint;
         }
       }
       state.draftUrl = el.value;
@@ -1657,11 +1770,13 @@ function bindGlobalEventsOnce() {
         urlMetaTimer = setTimeout(() => handleFetchUrlMeta(clean), 450);
       } else {
         state.metaRequestSeq += 1;
+        clearStaleAutoFilledDraftFields();
+        state.lastFetchedMetaUrl = "";
         if (state.metaStatusText) {
           state.metaStatusText = "";
           state.metaStatusIsError = false;
-          updateComposerMediaRow();
         }
+        updateComposerMediaRow();
       }
     } else if (el.id === "draft-price") {
       state.draftPriceJpy = el.value;
@@ -1757,6 +1872,8 @@ function bindGlobalEventsOnce() {
       state.outletOnlyInStock = el.checked;
       state.outletVisibleLimit = 60;
       updateOutletResults();
+    } else if (el.id === "set-sync-pending-trip") {
+      state.settingsSyncPendingTrip = el.checked;
     } else if (el.closest("#edit-form") && state.editingDraft && el.name) {
       state.editingDraft[el.name] = el.value;
       if (el.name === "product_url") syncEditFetchBtn();
