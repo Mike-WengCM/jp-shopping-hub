@@ -1,5 +1,3 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -371,6 +369,30 @@ async function tryFetchShopifyMeta(
   }
 }
 
+async function verifySupabaseUser(
+  supabaseUrl: string,
+  supabaseAnonKey: string,
+  authHeader: string
+): Promise<boolean> {
+  try {
+    const resp = await fetch(`${supabaseUrl.replace(/\/+$/, "")}/auth/v1/user`, {
+      method: "GET",
+      headers: {
+        apikey: supabaseAnonKey,
+        Authorization: authHeader,
+      },
+    });
+    if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
+      return false;
+    }
+    const user = (await resp.json()) as { id?: string } | null;
+    return Boolean(user?.id);
+  } catch {
+    return false;
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -387,11 +409,8 @@ Deno.serve(async (req) => {
     return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
   }
 
-  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-    global: { headers: { Authorization: authHeader } },
-  });
-  const { data: authData, error: authError } = await supabase.auth.getUser();
-  if (authError || !authData?.user) {
+  const isAuthenticated = await verifySupabaseUser(supabaseUrl, supabaseAnonKey, authHeader);
+  if (!isAuthenticated) {
     return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
   }
 
