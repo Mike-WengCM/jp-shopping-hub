@@ -10,6 +10,7 @@ import {
   getFilteredOutletProducts,
   getFilteredShoppingItems,
   getItemImageSrc,
+  hasActiveOutletFilter,
   hasActiveShoppingFilter,
   loadOfflineCache,
   resetDraft,
@@ -639,6 +640,7 @@ async function handleSaveDraft(e) {
     syncDraftRefetchBtn();
     updateComposerMediaRow();
     updateDraftTwdHint();
+    syncComposerDraftBadge();
     updateShoppingSummary();
     updateShoppingFilterSelects();
     updateShoppingResults();
@@ -1155,6 +1157,25 @@ function renderLoginScreen() {
   `;
 }
 
+function renderTopbarRefreshContent(refreshing) {
+  return `
+    <svg class="topbar-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path d="M16 10a6 6 0 1 1-1.76-4.24" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+      <path d="M16 4.5v3.25h-3.25" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    <span class="topbar-action-label">${refreshing ? "同步中..." : "重新整理"}</span>
+  `;
+}
+
+function renderTopbarThemeContent(theme) {
+  const isDark = theme === "dark";
+  const label = isDark ? "淺色" : "深色";
+  const icon = isDark
+    ? `<svg class="topbar-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="3.5" stroke="currentColor" stroke-width="1.75" /><path d="M10 2.5v1.75M10 15.75v1.75M2.5 10h1.75M15.75 10h1.75M4.7 4.7l1.25 1.25M14.05 14.05l1.25 1.25M15.3 4.7l-1.25 1.25M5.95 14.05L4.7 15.3" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" /></svg>`
+    : `<svg class="topbar-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M15.8 12.6A6.2 6.2 0 0 1 7.4 4.2a6.2 6.2 0 1 0 8.4 8.4Z" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" /></svg>`;
+  return `${icon}<span class="topbar-action-label">${label}</span>`;
+}
+
 function renderShellHtml() {
   const email = state.session?.user?.email || "";
   let mainHtml = "";
@@ -1183,9 +1204,9 @@ function renderShellHtml() {
 
         <div class="topbar-actions">
           <span class="user-label" title="${escapeHtml(email)}">${escapeHtml(email)}</span>
-          <button type="button" id="btn-refresh-data" class="btn btn-ghost" ${state.refreshing ? "disabled" : ""}>${state.refreshing ? "同步中..." : "重新整理"}</button>
-          <button type="button" id="btn-toggle-theme" class="btn btn-ghost" aria-label="切換深淺色模式">${state.theme === "dark" ? "淺色" : "深色"}</button>
-          <button type="button" id="btn-logout" class="btn btn-ghost">登出</button>
+          <button type="button" id="btn-refresh-data" class="btn btn-ghost topbar-icon-btn" aria-label="重新整理資料" title="重新整理" ${state.refreshing ? "disabled" : ""}>${renderTopbarRefreshContent(state.refreshing)}</button>
+          <button type="button" id="btn-toggle-theme" class="btn btn-ghost topbar-icon-btn" aria-label="切換深淺色模式" title="切換深淺色模式">${renderTopbarThemeContent(state.theme)}</button>
+          <button type="button" id="btn-logout" data-action="logout" class="btn btn-ghost topbar-logout-btn">登出</button>
         </div>
       </div>
     </header>
@@ -1235,18 +1256,64 @@ function updateShoppingSummary() {
   if (el) el.innerHTML = renderShoppingSummaryHtml();
 }
 
+function syncFilterSelectActiveStates() {
+  const pairs = [
+    ["shop-status-filter", state.shopStatusFilter !== "all"],
+    ["shop-cat-filter", state.shopCategoryFilter !== "all"],
+    ["shop-owner-filter", state.shopOwnerFilter !== "all"],
+    ["shop-trip-filter", state.shopTripFilter !== "all"],
+    ["shop-sort", state.shopSort !== "default"],
+    ["outlet-brand", state.outletBrand !== "all"],
+    ["outlet-type", state.outletType !== "all"],
+    ["outlet-change-filter", state.outletChangeFilter !== "all"],
+    ["outlet-sort", state.outletSort !== "default"],
+  ];
+  for (const [id, active] of pairs) {
+    document.getElementById(id)?.classList.toggle("is-active", active);
+  }
+}
+
+function syncComposerMobileState() {
+  const composer = document.getElementById("shopping-composer");
+  const toggleBtn = document.getElementById("btn-toggle-composer");
+  if (composer) composer.classList.toggle("is-open", state.composerMobileOpen);
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", state.composerMobileOpen ? "true" : "false");
+    toggleBtn.textContent = state.composerMobileOpen ? "收合 ▴" : "＋ 新增商品 ▾";
+  }
+}
+
+function syncComposerDraftBadge() {
+  const headLeft = document.querySelector("#shopping-composer .composer-head-left");
+  if (!headLeft) return;
+  const hasDraft = Boolean(
+    state.draftTitle.trim() || state.draftUrl.trim() || state.draftImageFile || state.draftImageUrl
+  );
+  let badge = headLeft.querySelector(".composer-draft-badge");
+  if (hasDraft && !badge) {
+    badge = document.createElement("span");
+    badge.className = "composer-draft-badge";
+    badge.textContent = "編輯中";
+    headLeft.appendChild(badge);
+  } else if (!hasDraft && badge) {
+    badge.remove();
+  }
+}
+
 function updateShoppingResults() {
   const container = document.getElementById("shopping-results");
   if (!container) return;
   container.innerHTML = renderShoppingResultsHtml(getFilteredShoppingItems());
   updateResetShopFiltersBtn();
+  syncFilterSelectActiveStates();
 }
 
 function updateResetShopFiltersBtn() {
+  const active = hasActiveShoppingFilter() || state.shopSort !== "default";
   const btn = document.getElementById("btn-reset-shop-filters");
-  if (btn) {
-    btn.hidden = !(hasActiveShoppingFilter() || state.shopSort !== "default");
-  }
+  if (btn) btn.hidden = !active;
+  const footer = document.getElementById("shop-filter-footer");
+  if (footer) footer.hidden = !active;
 }
 
 function resetShoppingFilters() {
@@ -1270,6 +1337,38 @@ function resetShoppingFilters() {
     if (el) el.value = val;
   }
   updateShoppingResults();
+}
+
+function updateResetOutletFiltersBtn() {
+  const btn = document.getElementById("btn-reset-outlet-filters");
+  if (btn) {
+    btn.hidden = !(hasActiveOutletFilter() || state.outletSort !== "default");
+  }
+}
+
+function resetOutletFilters() {
+  state.outletSearch = "";
+  state.outletBrand = "all";
+  state.outletType = "all";
+  state.outletChangeFilter = "all";
+  state.outletSort = "default";
+  state.outletOnlyInStock = true;
+  state.outletVisibleLimit = 60;
+
+  const map = {
+    "outlet-search": "",
+    "outlet-brand": "all",
+    "outlet-type": "all",
+    "outlet-change-filter": "all",
+    "outlet-sort": "default",
+  };
+  for (const [id, val] of Object.entries(map)) {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  }
+  const stockCb = document.getElementById("outlet-in-stock");
+  if (stockCb) stockCb.checked = true;
+  updateOutletResults();
 }
 
 function updateShoppingFilterSelects() {
@@ -1298,14 +1397,14 @@ function updateShoppingFilterSelects() {
   let tripSel = document.getElementById("shop-trip-filter");
   if (allTrips.length > 1) {
     if (!tripSel) {
-      const toolbar = document.getElementById("shopping-toolbar");
+      const filterGrid = document.getElementById("shopping-filter-grid");
       const sortSel = document.getElementById("shop-sort");
-      if (toolbar) {
+      if (filterGrid) {
         tripSel = document.createElement("select");
         tripSel.id = "shop-trip-filter";
-        tripSel.className = "select select-compact";
+        tripSel.className = `select filter-select ${state.shopTripFilter !== "all" ? "is-active" : ""}`;
         tripSel.setAttribute("aria-label", "旅程篩選");
-        toolbar.insertBefore(tripSel, sortSel || null);
+        filterGrid.insertBefore(tripSel, sortSel || null);
       }
     }
     if (tripSel) {
@@ -1396,6 +1495,8 @@ function updateOutletResults() {
   container.innerHTML = renderOutletResultsHtml(products);
   const tabBtn = document.getElementById("outlet-products-tab-btn");
   if (tabBtn) tabBtn.textContent = `商品牆 (${products.length})`;
+  updateResetOutletFiltersBtn();
+  syncFilterSelectActiveStates();
 }
 
 async function handleExportZip() {
@@ -1486,20 +1587,18 @@ function bindGlobalEventsOnce() {
     if (target.id === "btn-toggle-theme") {
       state.theme = state.theme === "dark" ? "light" : "dark";
       applyTheme(state.theme);
-      target.textContent = state.session
-        ? state.theme === "dark"
-          ? "淺色"
-          : "深色"
-        : state.theme === "dark"
-        ? "淺色模式"
-        : "深色模式";
+      if (state.session) {
+        target.innerHTML = renderTopbarThemeContent(state.theme);
+      } else {
+        target.textContent = state.theme === "dark" ? "淺色模式" : "深色模式";
+      }
       return;
     }
 
     if (target.id === "btn-refresh-data") {
       state.refreshing = true;
       target.disabled = true;
-      target.textContent = "同步中...";
+      target.innerHTML = renderTopbarRefreshContent(true);
       try {
         await loadAllData();
         showToast("已重新同步最新資料");
@@ -1510,13 +1609,19 @@ function bindGlobalEventsOnce() {
       return;
     }
 
-    if (target.id === "btn-logout") {
+    if (target.id === "btn-logout" || target.dataset.action === "logout") {
       teardownRealtime();
       const supabase = getSupabase();
       if (supabase) await supabase.auth.signOut();
       clearSignedUrlCache();
       resetSessionState();
       render();
+      return;
+    }
+
+    if (target.id === "btn-toggle-composer") {
+      state.composerMobileOpen = !state.composerMobileOpen;
+      syncComposerMobileState();
       return;
     }
 
@@ -1528,6 +1633,7 @@ function bindGlobalEventsOnce() {
       const fileEl = document.getElementById("draft-file");
       if (fileEl) fileEl.value = "";
       updateComposerMediaRow();
+      syncComposerDraftBadge();
       return;
     }
 
@@ -1543,6 +1649,22 @@ function bindGlobalEventsOnce() {
 
     if (target.id === "btn-reset-shop-filters") {
       resetShoppingFilters();
+      return;
+    }
+
+    if (target.id === "btn-reset-outlet-filters") {
+      resetOutletFilters();
+      return;
+    }
+
+    if (target.dataset.editPickOwner && state.editingDraft) {
+      const picked = target.dataset.editPickOwner;
+      state.editingDraft.owner_name = picked;
+      const inputEl = document.getElementById("edit-owner");
+      if (inputEl) inputEl.value = picked;
+      document.querySelectorAll("[data-edit-pick-owner]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", btn.dataset.editPickOwner === picked ? "true" : "false");
+      });
       return;
     }
 
@@ -1752,6 +1874,7 @@ function bindGlobalEventsOnce() {
     const el = e.target;
     if (el.id === "draft-title") {
       state.draftTitle = el.value;
+      syncComposerDraftBadge();
     } else if (el.id === "draft-url") {
       const { url: extractedUrl, titleHint } = extractShareTextAndUrl(el.value);
       if (extractedUrl && extractedUrl !== el.value.trim()) {
@@ -1767,6 +1890,7 @@ function bindGlobalEventsOnce() {
         }
       }
       state.draftUrl = el.value;
+      syncComposerDraftBadge();
       syncDraftRefetchBtn();
       clearTimeout(urlMetaTimer);
       const clean = safeExternalUrl(state.draftUrl);
@@ -1817,6 +1941,11 @@ function bindGlobalEventsOnce() {
     } else if (el.closest("#edit-form") && state.editingDraft && el.name) {
       state.editingDraft[el.name] = el.value;
       if (el.name === "product_url") syncEditFetchBtn();
+      if (el.name === "owner_name") {
+        document.querySelectorAll("[data-edit-pick-owner]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.dataset.editPickOwner === el.value ? "true" : "false");
+        });
+      }
     }
   });
 
@@ -1829,6 +1958,7 @@ function bindGlobalEventsOnce() {
       state.draftImageFile = file;
       state.draftImagePreview = URL.createObjectURL(file);
       updateComposerMediaRow();
+      syncComposerDraftBadge();
     } else if (el.id === "edit-file") {
       const file = el.files?.[0];
       if (!file) return;
@@ -1884,6 +2014,11 @@ function bindGlobalEventsOnce() {
     } else if (el.closest("#edit-form") && state.editingDraft && el.name) {
       state.editingDraft[el.name] = el.value;
       if (el.name === "product_url") syncEditFetchBtn();
+      if (el.name === "owner_name") {
+        document.querySelectorAll("[data-edit-pick-owner]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.dataset.editPickOwner === el.value ? "true" : "false");
+        });
+      }
     }
   });
 
@@ -1941,8 +2076,13 @@ window.addEventListener("paste", (e) => {
   revokeDraftPreview();
   state.draftImageFile = imgFile;
   state.draftImagePreview = URL.createObjectURL(imgFile);
+  if (!state.composerMobileOpen) {
+    state.composerMobileOpen = true;
+    syncComposerMobileState();
+  }
   showToast("已貼上剪貼簿圖片，按「＋ 加入清單」即可儲存");
   updateComposerMediaRow();
+  syncComposerDraftBadge();
 });
 
 window.addEventListener("online", () => {

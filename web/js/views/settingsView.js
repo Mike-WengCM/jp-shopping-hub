@@ -54,6 +54,7 @@ function renderTagEditor({ group, label, hint, tags, inputValue, placeholder, al
 }
 
 export function renderSettingsTab() {
+  const email = state.session?.user?.email || "";
   const exportLabel = state.backupBusy
     ? state.backupStatusText || "處理中..."
     : "一鍵匯出完整備份（ZIP 含圖片）";
@@ -126,6 +127,15 @@ export function renderSettingsTab() {
             </label>
             <input id="input-import-zip" type="file" accept=".zip" class="sr-only" ${state.backupBusy ? "disabled" : ""} />
           </div>
+        </div>
+      </section>
+
+      <section class="surface settings-card settings-account-card">
+        <h2>帳號與裝置狀態</h2>
+        <p class="help-text">目前登入帳號：<strong>${escapeHtml(email || "已登入")}</strong></p>
+        <p class="help-text">「＋清單歸屬」預設對象會儲存在這台裝置上，不會干擾其他旅伴的預設選項。</p>
+        <div class="backup-actions">
+          <button type="button" class="btn btn-danger" data-action="logout">登出此帳號</button>
         </div>
       </section>
     </div>

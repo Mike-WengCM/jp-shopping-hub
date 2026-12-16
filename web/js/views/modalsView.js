@@ -76,13 +76,6 @@ export function renderModals() {
                 </select>
               </div>
               <div>
-                <label class="field-label" for="edit-owner">誰要買</label>
-                <input id="edit-owner" name="owner_name" type="text" list="edit-owners-datalist" class="input" value="${escapeHtml(draft.owner_name)}" />
-                <datalist id="edit-owners-datalist">
-                  ${owners.map((o) => `<option value="${escapeHtml(o)}"></option>`).join("")}
-                </datalist>
-              </div>
-              <div>
                 <label class="field-label" for="edit-price">日幣單價</label>
                 <input id="edit-price" name="price_jpy" type="number" min="0" step="1" class="input" value="${escapeHtml(draft.price_jpy)}" />
               </div>
@@ -90,6 +83,24 @@ export function renderModals() {
                 <label class="field-label" for="edit-qty">數量</label>
                 <input id="edit-qty" name="quantity" type="number" min="1" step="1" class="input" value="${escapeHtml(draft.quantity)}" />
               </div>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="edit-owner">誰要買</label>
+              <div class="tag-picker" id="edit-owner-picker" role="group" aria-label="選擇誰要買" style="margin-top:0;">
+                ${owners
+                  .map(
+                    (o) => `
+                      <button
+                        type="button"
+                        class="tag-option"
+                        data-edit-pick-owner="${escapeHtml(o)}"
+                        aria-pressed="${draft.owner_name === o ? "true" : "false"}"
+                      >${escapeHtml(o)}</button>
+                    `
+                  )
+                  .join("")}
+              </div>
+              <input id="edit-owner" name="owner_name" type="text" class="input" placeholder="點上方標籤或自行輸入對象" value="${escapeHtml(draft.owner_name)}" />
             </div>
             <div class="field-group">
               <label class="field-label" for="edit-trip">旅程標籤</label>
@@ -104,7 +115,7 @@ export function renderModals() {
               <div class="composer-media-row" id="edit-media-row" style="margin-top:0;">
                 ${renderEditMediaRowHtml()}
               </div>
-              <p class="help-text">支援 Ctrl+V 直接貼上截圖替換圖片。</p>
+              <p class="help-text composer-hint-desktop">支援 Ctrl+V 直接貼上截圖替換圖片。</p>
             </div>
             <button type="submit" id="btn-save-edit" class="btn btn-primary" style="width:100%" ${state.savingEdit ? "disabled" : ""}>
               ${state.savingEdit ? "儲存中..." : "儲存變更"}

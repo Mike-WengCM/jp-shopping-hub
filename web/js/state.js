@@ -62,6 +62,7 @@ export const state = {
   usingOfflineCache: false,
 
   // Composer state
+  composerMobileOpen: false,
   draftTitle: "",
   draftUrl: "",
   draftCategory: DEFAULT_CATEGORIES[0],
@@ -361,6 +362,16 @@ export function getFilteredOutletProducts() {
   return filtered;
 }
 
+export function hasActiveOutletFilter() {
+  return Boolean(
+    state.outletSearch.trim() ||
+      state.outletBrand !== "all" ||
+      state.outletType !== "all" ||
+      state.outletChangeFilter !== "all" ||
+      !state.outletOnlyInStock
+  );
+}
+
 export function getAddedOutletUrlSet() {
   const set = new Set();
   for (const item of state.items) {
@@ -370,8 +381,17 @@ export function getAddedOutletUrlSet() {
   return set;
 }
 
-export function getOutletLastSyncSummary() {
-  if (!state.outletProducts.length) return "尚未同步";
+function formatShortSyncTimestamp(rawTs) {
+  const ts = String(rawTs || "").trim();
+  if (!ts) return "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})/.exec(ts);
+  if (!m) return ts;
+  const [, , month, day, hour, minute] = m;
+  return `${Number(month)}/${Number(day)} ${hour}:${minute}`;
+}
+
+export function getOutletSyncEntries() {
+  if (!state.outletProducts.length) return [];
   const byBrand = new Map();
   let overallLatest = "";
   for (const prod of state.outletProducts) {
@@ -383,10 +403,20 @@ export function getOutletLastSyncSummary() {
       byBrand.set(brand, ts);
     }
   }
-  if (!overallLatest) return "尚未同步";
-  if (byBrand.size <= 1) return overallLatest;
+  if (!overallLatest) return [];
   return [...byBrand.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([brand, ts]) => `${brand === "Michael Kors" ? "MK" : brand} ${ts}`)
-    .join(" · ");
+    .map(([brand, ts]) => ({
+      brand,
+      shortBrand: brand === "Michael Kors" ? "MK" : brand,
+      fullTs: ts,
+      shortTs: formatShortSyncTimestamp(ts),
+    }));
+}
+
+export function getOutletLastSyncSummary() {
+  const entries = getOutletSyncEntries();
+  if (!entries.length) return "尚未同步";
+  if (entries.length === 1) return entries[0].fullTs;
+  return entries.map((e) => `${e.shortBrand} ${e.fullTs}`).join(" · ");
 }

@@ -52,7 +52,7 @@ export function renderShoppingComposerMediaHtml() {
             <button type="button" class="preview-clear-btn" id="clear-draft-image" aria-label="移除圖片">×</button>
           </div>
         `
-        : `<span class="composer-hint">也可直接在頁面按 Ctrl+V 貼上截圖</span>`
+        : `<span class="composer-hint composer-hint-desktop">也可直接在頁面按 Ctrl+V 貼上截圖</span>`
     }
   `;
 }
@@ -88,19 +88,19 @@ export function renderShoppingItemCard(item) {
       </button>
       <div class="item-body">
         <h3 class="item-title">${escapeHtml(item.title)}</h3>
-        <div class="item-meta-row">
-          <p class="item-meta">${escapeHtml(metaParts.join(" · "))}</p>
+        <p class="item-meta">${escapeHtml(metaParts.join(" · "))}</p>
+        <div class="item-price-row">
+          ${
+            totalJpy !== null
+              ? `<p class="item-price num">${formatJpy(totalJpy)}<span class="item-price-twd num">約 ${formatTwd(totalJpy, jpyRate)}</span></p>`
+              : `<span class="item-price-empty">未填金額</span>`
+          }
           <div class="qty-stepper" role="group" aria-label="調整數量">
             <button type="button" class="qty-step-btn" data-action="qty-dec" data-id="${escapeHtml(item.id)}" aria-label="減少數量" ${qty <= 1 || busy ? "disabled" : ""}>−</button>
             <span class="qty-step-val num">數量 ${qty}</span>
             <button type="button" class="qty-step-btn" data-action="qty-inc" data-id="${escapeHtml(item.id)}" aria-label="增加數量" ${busy ? "disabled" : ""}>＋</button>
           </div>
         </div>
-        ${
-          totalJpy !== null
-            ? `<p class="item-price num">${formatJpy(totalJpy)}<span class="item-price-twd num">約 ${formatTwd(totalJpy, jpyRate)}</span></p>`
-            : ""
-        }
         ${item.note ? `<p class="item-note">${escapeHtml(item.note)}</p>` : ""}
       </div>
       <div class="item-actions">
@@ -170,158 +170,190 @@ export function renderShoppingTab() {
   const allOwners = getAllOwners();
   const allCategories = getAllCategories();
   const filtered = getFilteredShoppingItems();
+  const hasFilterOrSort = hasActiveShoppingFilter() || state.shopSort !== "default";
+  const hasDraft = Boolean(
+    state.draftTitle.trim() || state.draftUrl.trim() || state.draftImageFile || state.draftImageUrl
+  );
 
   return `
-    <div class="page-header">
-      <h1 class="page-title">日本購物清單</h1>
+    <div class="page-header shopping-page-header">
+      <h1 class="page-title shopping-page-title">日本購物清單</h1>
       <div class="summary-line num" id="shopping-summary">
         ${renderShoppingSummaryHtml()}
       </div>
     </div>
 
-    <section class="surface composer" aria-label="快速新增商品">
+    <section class="surface composer ${state.composerMobileOpen ? "is-open" : ""}" id="shopping-composer" aria-label="快速新增商品">
       <div class="composer-head">
-        <h2>隨手記一筆</h2>
-        <span class="composer-hint">只填名稱、只貼網址、或直接 Ctrl+V 貼截圖／拍照都能存</span>
+        <div class="composer-head-left">
+          <h2>隨手記一筆</h2>
+          ${hasDraft ? `<span class="composer-draft-badge">編輯中</span>` : ""}
+        </div>
+        <span class="composer-hint composer-hint-desktop">只填名稱、只貼網址、或直接 Ctrl+V 貼截圖／拍照都能存</span>
+        <button
+          type="button"
+          id="btn-toggle-composer"
+          class="btn btn-ghost composer-toggle-btn"
+          aria-expanded="${state.composerMobileOpen ? "true" : "false"}"
+          aria-controls="composer-body"
+        >${state.composerMobileOpen ? "收合 ▴" : "＋ 新增商品 ▾"}</button>
       </div>
 
-      <form id="composer-form">
-        <div class="composer-grid">
-          <div class="composer-inputs">
-            <input
-              id="draft-title"
-              type="text"
-              class="input"
-              placeholder="商品名稱（例如：EVE 止痛藥 藍色）"
-              value="${escapeHtml(state.draftTitle)}"
-            />
-            <div class="url-input-row">
+      <div class="composer-body" id="composer-body">
+        <form id="composer-form">
+          <div class="composer-grid">
+            <div class="composer-inputs">
               <input
-                id="draft-url"
+                id="draft-title"
                 type="text"
-                inputmode="url"
                 class="input"
-                placeholder="貼上商品網址或分享文字（自動抓標題與封面圖）"
-                value="${escapeHtml(state.draftUrl)}"
+                placeholder="商品名稱（例如：EVE 止痛藥 藍色）"
+                value="${escapeHtml(state.draftTitle)}"
               />
-              <button type="button" id="btn-refetch-meta" class="btn url-fetch-btn" ${state.metaFetching || !safeExternalUrl(state.draftUrl) ? "disabled" : ""}>
-                ${state.metaFetching ? "讀取中" : "重抓"}
-              </button>
+              <div class="url-input-row">
+                <input
+                  id="draft-url"
+                  type="text"
+                  inputmode="url"
+                  class="input"
+                  placeholder="貼上商品網址或分享文字（自動抓圖）"
+                  value="${escapeHtml(state.draftUrl)}"
+                />
+                <button type="button" id="btn-refetch-meta" class="btn url-fetch-btn" ${state.metaFetching || !safeExternalUrl(state.draftUrl) ? "disabled" : ""}>
+                  ${state.metaFetching ? "讀取中" : "重抓"}
+                </button>
+              </div>
             </div>
+            <button type="submit" id="btn-save-draft" class="btn btn-primary" ${state.savingDraft ? "disabled" : ""}>
+              ${state.savingDraft ? "儲存中..." : "＋ 加入清單"}
+            </button>
           </div>
-          <button type="submit" id="btn-save-draft" class="btn btn-primary" ${state.savingDraft ? "disabled" : ""}>
-            ${state.savingDraft ? "儲存中..." : "＋ 加入清單"}
-          </button>
-        </div>
 
-        <div class="composer-media-row" id="composer-media-row">
-          ${renderShoppingComposerMediaHtml()}
-        </div>
-
-        <div class="tag-picker" id="composer-category-picker" role="group" aria-label="商品分類">
-          ${state.settings.categories
-            .map(
-              (cat) => `
-                <button
-                  type="button"
-                  class="tag-option"
-                  data-pick-category="${escapeHtml(cat)}"
-                  aria-pressed="${state.draftCategory === cat ? "true" : "false"}"
-                >${escapeHtml(cat)}</button>
-              `
-            )
-            .join("")}
-        </div>
-
-        <div class="tag-picker" id="composer-owner-picker" role="group" aria-label="誰要買">
-          ${state.settings.owners
-            .map(
-              (owner) => `
-                <button
-                  type="button"
-                  class="tag-option"
-                  data-pick-owner="${escapeHtml(owner)}"
-                  aria-pressed="${state.draftOwner === owner ? "true" : "false"}"
-                >${escapeHtml(owner)}</button>
-              `
-            )
-            .join("")}
-        </div>
-
-        <details id="composer-extra" class="composer-extra" ${state.draftExtraOpen ? "open" : ""}>
-          <summary>展開更多細節（日幣價格、數量、備註、旅程 — 選填）</summary>
-          <div class="extra-grid">
-            <div>
-              <label class="field-label" for="draft-price">日幣單價（¥）<span id="draft-twd-hint">${renderDraftTwdHintText()}</span></label>
-              <input id="draft-price" type="number" min="0" step="1" class="input" placeholder="例如：1500" value="${escapeHtml(state.draftPriceJpy)}" />
-            </div>
-            <div>
-              <label class="field-label" for="draft-qty">數量</label>
-              <input id="draft-qty" type="number" min="1" step="1" class="input" value="${escapeHtml(state.draftQty)}" />
-            </div>
-            <div>
-              <label class="field-label" for="draft-trip">旅程標籤</label>
-              <input id="draft-trip" type="text" class="input" value="${escapeHtml(state.draftTrip || state.settings.active_trip)}" />
-            </div>
-            <div>
-              <label class="field-label" for="draft-note">備註（色號 / 尺寸 / 代購對象）</label>
-              <input id="draft-note" type="text" class="input" placeholder="例如：M 號黑色、幫媽媽買" value="${escapeHtml(state.draftNote)}" />
-            </div>
+          <div class="composer-media-row" id="composer-media-row">
+            ${renderShoppingComposerMediaHtml()}
           </div>
-        </details>
-      </form>
-    </section>
 
-    <div class="toolbar" id="shopping-toolbar">
-      <input id="shop-search" type="search" class="input input-search" placeholder="搜尋商品名稱或備註..." value="${escapeHtml(state.shopSearch)}" />
-      <select id="shop-status-filter" class="select select-compact" aria-label="購買狀態">
-        <option value="all" ${state.shopStatusFilter === "all" ? "selected" : ""}>全部狀態</option>
-        <option value="pending" ${state.shopStatusFilter === "pending" ? "selected" : ""}>只看未買</option>
-        <option value="bought" ${state.shopStatusFilter === "bought" ? "selected" : ""}>只看已買</option>
-      </select>
-      <select id="shop-cat-filter" class="select select-compact" aria-label="分類篩選">
-        <option value="all" ${state.shopCategoryFilter === "all" ? "selected" : ""}>全部分類</option>
-        ${allCategories
-          .map(
-            (c) => `<option value="${escapeHtml(c)}" ${state.shopCategoryFilter === c ? "selected" : ""}>${escapeHtml(c)}</option>`
-          )
-          .join("")}
-      </select>
-      <select id="shop-owner-filter" class="select select-compact" aria-label="對象篩選">
-        <option value="all" ${state.shopOwnerFilter === "all" ? "selected" : ""}>所有人</option>
-        ${allOwners
-          .map(
-            (o) => `<option value="${escapeHtml(o)}" ${state.shopOwnerFilter === o ? "selected" : ""}>${escapeHtml(o)}</option>`
-          )
-          .join("")}
-      </select>
-      ${
-        allTrips.length > 1
-          ? `
-            <select id="shop-trip-filter" class="select select-compact" aria-label="旅程篩選">
-              <option value="all" ${state.shopTripFilter === "all" ? "selected" : ""}>全部旅程</option>
-              ${allTrips
+          <div class="picker-block">
+            <span class="picker-label">商品分類</span>
+            <div class="tag-picker" id="composer-category-picker" role="group" aria-label="商品分類">
+              ${state.settings.categories
                 .map(
-                  (t) => `<option value="${escapeHtml(t)}" ${state.shopTripFilter === t ? "selected" : ""}>${escapeHtml(t)}</option>`
+                  (cat) => `
+                    <button
+                      type="button"
+                      class="tag-option"
+                      data-pick-category="${escapeHtml(cat)}"
+                      aria-pressed="${state.draftCategory === cat ? "true" : "false"}"
+                    >${escapeHtml(cat)}</button>
+                  `
                 )
                 .join("")}
-            </select>
-          `
-          : ""
-      }
-      <select id="shop-sort" class="select select-compact" aria-label="排序方式">
-        <option value="default" ${state.shopSort === "default" ? "selected" : ""}>最新加入</option>
-        <option value="price_asc" ${state.shopSort === "price_asc" ? "selected" : ""}>金額由低到高</option>
-        <option value="price_desc" ${state.shopSort === "price_desc" ? "selected" : ""}>金額由高到低</option>
-        <option value="category" ${state.shopSort === "category" ? "selected" : ""}>依分類整理</option>
-      </select>
-      <button
-        type="button"
-        id="btn-reset-shop-filters"
-        class="btn btn-ghost"
-        ${hasActiveShoppingFilter() || state.shopSort !== "default" ? "" : "hidden"}
-      >清除篩選</button>
-    </div>
+            </div>
+          </div>
+
+          <div class="picker-block">
+            <span class="picker-label">誰要買</span>
+            <div class="tag-picker" id="composer-owner-picker" role="group" aria-label="誰要買">
+              ${state.settings.owners
+                .map(
+                  (owner) => `
+                    <button
+                      type="button"
+                      class="tag-option"
+                      data-pick-owner="${escapeHtml(owner)}"
+                      aria-pressed="${state.draftOwner === owner ? "true" : "false"}"
+                    >${escapeHtml(owner)}</button>
+                  `
+                )
+                .join("")}
+            </div>
+          </div>
+
+          <details id="composer-extra" class="composer-extra" ${state.draftExtraOpen ? "open" : ""}>
+            <summary>更多細節（日幣價格、數量、備註、旅程）</summary>
+            <div class="extra-grid">
+              <div>
+                <label class="field-label" for="draft-price">日幣單價（¥）<span id="draft-twd-hint">${renderDraftTwdHintText()}</span></label>
+                <input id="draft-price" type="number" min="0" step="1" class="input" placeholder="例如：1500" value="${escapeHtml(state.draftPriceJpy)}" />
+              </div>
+              <div>
+                <label class="field-label" for="draft-qty">數量</label>
+                <input id="draft-qty" type="number" min="1" step="1" class="input" value="${escapeHtml(state.draftQty)}" />
+              </div>
+              <div>
+                <label class="field-label" for="draft-trip">旅程標籤</label>
+                <input id="draft-trip" type="text" class="input" value="${escapeHtml(state.draftTrip || state.settings.active_trip)}" />
+              </div>
+              <div>
+                <label class="field-label" for="draft-note">備註（色號 / 尺寸 / 代購對象）</label>
+                <input id="draft-note" type="text" class="input" placeholder="例如：M 號黑色、幫媽媽買" value="${escapeHtml(state.draftNote)}" />
+              </div>
+            </div>
+          </details>
+        </form>
+      </div>
+    </section>
+
+    <section class="surface filter-panel" id="shopping-toolbar" aria-label="搜尋與篩選購物清單">
+      <div class="filter-search-wrap">
+        <svg class="filter-search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="9" cy="9" r="5.75" stroke="currentColor" stroke-width="1.75" />
+          <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+        </svg>
+        <input id="shop-search" type="search" class="input input-search" placeholder="搜尋商品名稱或備註..." value="${escapeHtml(state.shopSearch)}" />
+      </div>
+      <div class="filter-grid" id="shopping-filter-grid">
+        <select id="shop-status-filter" class="select filter-select ${state.shopStatusFilter !== "all" ? "is-active" : ""}" aria-label="購買狀態">
+          <option value="all" ${state.shopStatusFilter === "all" ? "selected" : ""}>全部狀態</option>
+          <option value="pending" ${state.shopStatusFilter === "pending" ? "selected" : ""}>只看未買</option>
+          <option value="bought" ${state.shopStatusFilter === "bought" ? "selected" : ""}>只看已買</option>
+        </select>
+        <select id="shop-cat-filter" class="select filter-select ${state.shopCategoryFilter !== "all" ? "is-active" : ""}" aria-label="分類篩選">
+          <option value="all" ${state.shopCategoryFilter === "all" ? "selected" : ""}>全部分類</option>
+          ${allCategories
+            .map(
+              (c) => `<option value="${escapeHtml(c)}" ${state.shopCategoryFilter === c ? "selected" : ""}>${escapeHtml(c)}</option>`
+            )
+            .join("")}
+        </select>
+        <select id="shop-owner-filter" class="select filter-select ${state.shopOwnerFilter !== "all" ? "is-active" : ""}" aria-label="對象篩選">
+          <option value="all" ${state.shopOwnerFilter === "all" ? "selected" : ""}>所有人</option>
+          ${allOwners
+            .map(
+              (o) => `<option value="${escapeHtml(o)}" ${state.shopOwnerFilter === o ? "selected" : ""}>${escapeHtml(o)}</option>`
+            )
+            .join("")}
+        </select>
+        ${
+          allTrips.length > 1
+            ? `
+              <select id="shop-trip-filter" class="select filter-select ${state.shopTripFilter !== "all" ? "is-active" : ""}" aria-label="旅程篩選">
+                <option value="all" ${state.shopTripFilter === "all" ? "selected" : ""}>全部旅程</option>
+                ${allTrips
+                  .map(
+                    (t) => `<option value="${escapeHtml(t)}" ${state.shopTripFilter === t ? "selected" : ""}>${escapeHtml(t)}</option>`
+                  )
+                  .join("")}
+              </select>
+            `
+            : ""
+        }
+        <select id="shop-sort" class="select filter-select ${state.shopSort !== "default" ? "is-active" : ""}" aria-label="排序方式">
+          <option value="default" ${state.shopSort === "default" ? "selected" : ""}>最新加入</option>
+          <option value="price_asc" ${state.shopSort === "price_asc" ? "selected" : ""}>金額由低到高</option>
+          <option value="price_desc" ${state.shopSort === "price_desc" ? "selected" : ""}>金額由高到低</option>
+          <option value="category" ${state.shopSort === "category" ? "selected" : ""}>依分類整理</option>
+        </select>
+      </div>
+      <div class="filter-footer" id="shop-filter-footer" ${hasFilterOrSort ? "" : "hidden"}>
+        <button
+          type="button"
+          id="btn-reset-shop-filters"
+          class="btn btn-ghost filter-reset-btn"
+          ${hasFilterOrSort ? "" : "hidden"}
+        >清除篩選</button>
+      </div>
+    </section>
 
     <div id="shopping-results">
       ${renderShoppingResultsHtml(filtered)}
