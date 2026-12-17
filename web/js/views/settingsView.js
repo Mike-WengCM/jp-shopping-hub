@@ -71,7 +71,12 @@ export function renderSettingsTab() {
         <form id="settings-form" style="margin-top:14px">
           <div class="field-group">
             <label class="field-label" for="set-rate">日幣換算台幣匯率（JPY → TWD）</label>
-            <input id="set-rate" name="jpy_rate" type="number" step="0.001" min="0.01" class="input" value="${escapeHtml(state.settingsDraftRate)}" required />
+            <div class="url-input-row">
+              <input id="set-rate" name="jpy_rate" type="number" step="0.001" min="0.01" class="input" value="${escapeHtml(state.settingsDraftRate)}" required />
+              <button type="button" id="btn-fetch-fx-rate" class="btn url-fetch-btn" ${state.fetchingFxRate ? "disabled" : ""}>
+                ${state.fetchingFxRate ? "查詢中..." : "即時匯率"}
+              </button>
+            </div>
           </div>
           <div class="field-group">
             <label class="field-label" for="set-trip">預設旅程名稱</label>

@@ -1,13 +1,19 @@
+import { isClipboardReadSupported } from "../imageUtils.js";
 import {
+  countActiveShoppingSecondaryFilters,
+  findSimilarShoppingItems,
   getAllCategories,
   getAllOwners,
   getAllTrips,
   getFilteredShoppingItems,
   getItemImageSrc,
+  getOwnerBreakdownSummary,
   hasActiveShoppingFilter,
   state,
 } from "../state.js";
 import { escapeHtml, formatJpy, formatTwd, safeExternalUrl } from "../utils.js";
+
+const TAX_FREE_THRESHOLD_JPY = 5500;
 
 export function renderShoppingSummaryHtml() {
   const jpyRate = state.settings.jpy_rate;
@@ -28,8 +34,50 @@ export function renderShoppingSummaryHtml() {
   `;
 }
 
+export function renderOwnerBreakdownHtml() {
+  const rows = getOwnerBreakdownSummary();
+  if (rows.length === 0) return "";
+  const jpyRate = state.settings.jpy_rate;
+
+  return `
+    <details id="owner-breakdown-details" class="surface owner-breakdown" ${state.ownerBreakdownOpen ? "open" : ""}>
+      <summary>
+        <span>依對象統計與免稅參考（${rows.length} 位）</span>
+      </summary>
+      <div class="owner-breakdown-grid">
+        ${rows
+          .map((r) => {
+            const totalJpy = r.pendingJpy + r.boughtJpy;
+            const taxDiff = TAX_FREE_THRESHOLD_JPY - r.pendingJpy;
+            const taxHint =
+              r.pendingJpy >= TAX_FREE_THRESHOLD_JPY
+                ? `<span class="tax-badge is-ok">待買已達 ¥5,500 免稅門檻</span>`
+                : r.pendingJpy > 0
+                ? `<span class="tax-badge">距 ¥5,500 免稅差 ${formatJpy(taxDiff)}</span>`
+                : "";
+            return `
+              <div class="owner-stat-card">
+                <div class="owner-stat-head">
+                  <strong>${escapeHtml(r.owner)}</strong>
+                  <span class="owner-stat-total num">${formatJpy(totalJpy)} / ${formatTwd(totalJpy, jpyRate)}</span>
+                </div>
+                <div class="owner-stat-line num">
+                  <span>待買 ${r.pendingCount} 件 · ${formatJpy(r.pendingJpy)}</span>
+                  <span>已買 ${r.boughtCount} 件 · ${formatJpy(r.boughtJpy)}</span>
+                </div>
+                ${taxHint ? `<div class="owner-stat-tax">${taxHint}</div>` : ""}
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    </details>
+  `;
+}
+
 export function renderShoppingComposerMediaHtml() {
   const previewSrc = state.draftImagePreview || safeExternalUrl(state.draftImageUrl);
+  const canPaste = isClipboardReadSupported();
   let statusHtml = "";
   if (state.metaFetching) {
     statusHtml = `<span class="composer-hint">正在讀取網址商品資訊...</span>`;
@@ -43,6 +91,7 @@ export function renderShoppingComposerMediaHtml() {
       選擇圖片 / 手機拍照
     </label>
     <input id="draft-file" type="file" accept="image/*" class="sr-only" />
+    ${canPaste ? `<button type="button" class="btn" id="btn-paste-draft-image">貼上圖片</button>` : ""}
     ${statusHtml}
     ${
       previewSrc
@@ -52,8 +101,29 @@ export function renderShoppingComposerMediaHtml() {
             <button type="button" class="preview-clear-btn" id="clear-draft-image" aria-label="移除圖片">×</button>
           </div>
         `
-        : `<span class="composer-hint composer-hint-desktop">也可直接在頁面按 Ctrl+V 貼上截圖</span>`
+        : `<span class="composer-hint composer-hint-desktop">也可 Ctrl+V 貼圖或拖曳圖片至此</span>`
     }
+  `;
+}
+
+export function renderComposerDupWarningHtml() {
+  const matches = findSimilarShoppingItems({
+    title: state.draftTitle,
+    productUrl: state.draftUrl,
+  });
+  if (matches.length === 0) return "";
+  const summary = matches
+    .map(({ item }) => {
+      const status = item.is_bought ? "已買" : "待買";
+      const owner = item.owner_name ? `・${item.owner_name}` : "";
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      return `「${item.title}」（${status}${owner} ×${qty}）`;
+    })
+    .join("、");
+  return `
+    <div class="alert-box alert-warn composer-dup-warning" role="status">
+      提醒：清單中已有相似商品 ${escapeHtml(summary)}，請留意是否重複加入。
+    </div>
   `;
 }
 
@@ -72,7 +142,8 @@ export function renderShoppingItemCard(item) {
   const extUrl = safeExternalUrl(item.product_url);
   const qty = Math.max(1, Number(item.quantity) || 1);
   const busy = state.inFlightItemIds.has(item.id);
-  const totalJpy = typeof item.price_jpy === "number" ? item.price_jpy * qty : null;
+  const unitJpy = typeof item.price_jpy === "number" ? item.price_jpy : null;
+  const totalJpy = unitJpy !== null ? unitJpy * qty : null;
   const metaParts = [item.category || "其他"];
   if (item.owner_name) metaParts.push(item.owner_name);
   if (item.trip_name) metaParts.push(item.trip_name);
@@ -92,7 +163,7 @@ export function renderShoppingItemCard(item) {
         <div class="item-price-row">
           ${
             totalJpy !== null
-              ? `<p class="item-price num">${formatJpy(totalJpy)}<span class="item-price-twd num">約 ${formatTwd(totalJpy, jpyRate)}</span></p>`
+              ? `<p class="item-price num">${formatJpy(totalJpy)}${qty > 1 ? `<span class="item-price-unit">（單 ${formatJpy(unitJpy)}）</span>` : ""}<span class="item-price-twd num">約 ${formatTwd(totalJpy, jpyRate)}</span></p>`
               : `<span class="item-price-empty">未填金額</span>`
           }
           <div class="qty-stepper" role="group" aria-label="調整數量">
@@ -109,7 +180,6 @@ export function renderShoppingItemCard(item) {
         </button>
         <button type="button" class="btn btn-ghost" data-action="edit-item" data-id="${escapeHtml(item.id)}">編輯</button>
         ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">原網址</a>` : ""}
-        <button type="button" class="btn btn-ghost btn-ghost-danger" data-action="delete-item" data-id="${escapeHtml(item.id)}" ${busy ? "disabled" : ""}>刪除</button>
       </div>
     </article>
   `;
@@ -157,8 +227,22 @@ export function renderShoppingResultsHtml(filtered) {
     ${
       boughtFiltered.length > 0
         ? `
-          <h2 class="section-heading">已購買 (${boughtFiltered.length})</h2>
-          <div class="shopping-grid">${boughtFiltered.map(renderShoppingItemCard).join("")}</div>
+          <div class="section-heading-row">
+            <button
+              type="button"
+              id="btn-toggle-bought-section"
+              class="section-collapse-btn"
+              aria-expanded="${state.boughtSectionCollapsed ? "false" : "true"}"
+            >
+              <span>已購買 (${boughtFiltered.length})</span>
+              <span class="section-collapse-chevron" aria-hidden="true">${state.boughtSectionCollapsed ? "▸" : "▾"}</span>
+            </button>
+          </div>
+          ${
+            state.boughtSectionCollapsed
+              ? ""
+              : `<div class="shopping-grid">${boughtFiltered.map(renderShoppingItemCard).join("")}</div>`
+          }
         `
         : ""
     }
@@ -171,6 +255,7 @@ export function renderShoppingTab() {
   const allCategories = getAllCategories();
   const filtered = getFilteredShoppingItems();
   const hasFilterOrSort = hasActiveShoppingFilter() || state.shopSort !== "default";
+  const secondaryFilterCount = countActiveShoppingSecondaryFilters();
   const hasDraft = Boolean(
     state.draftTitle.trim() || state.draftUrl.trim() || state.draftImageFile || state.draftImageUrl
   );
@@ -183,13 +268,17 @@ export function renderShoppingTab() {
       </div>
     </div>
 
+    <div id="owner-breakdown-panel">
+      ${renderOwnerBreakdownHtml()}
+    </div>
+
     <section class="surface composer ${state.composerMobileOpen ? "is-open" : ""}" id="shopping-composer" aria-label="快速新增商品">
       <div class="composer-head">
         <div class="composer-head-left">
           <h2>隨手記一筆</h2>
           ${hasDraft ? `<span class="composer-draft-badge">編輯中</span>` : ""}
         </div>
-        <span class="composer-hint composer-hint-desktop">只填名稱、只貼網址、或直接 Ctrl+V 貼截圖／拍照都能存</span>
+        <span class="composer-hint composer-hint-desktop">只填名稱、貼網址、貼上／拖曳圖片或拍照都能存</span>
         <button
           type="button"
           id="btn-toggle-composer"
@@ -227,6 +316,10 @@ export function renderShoppingTab() {
             <button type="submit" id="btn-save-draft" class="btn btn-primary" ${state.savingDraft ? "disabled" : ""}>
               ${state.savingDraft ? "儲存中..." : "＋ 加入清單"}
             </button>
+          </div>
+
+          <div id="composer-dup-warning">
+            ${renderComposerDupWarningHtml()}
           </div>
 
           <div class="composer-media-row" id="composer-media-row">
@@ -302,8 +395,26 @@ export function renderShoppingTab() {
         </svg>
         <input id="shop-search" type="search" class="input input-search" placeholder="搜尋商品名稱或備註..." value="${escapeHtml(state.shopSearch)}" />
       </div>
-      <div class="filter-grid" id="shopping-filter-grid">
-        <select id="shop-status-filter" class="select filter-select ${state.shopStatusFilter !== "all" ? "is-active" : ""}" aria-label="購買狀態">
+
+      <div class="filter-mobile-bar">
+        <div class="quick-status-pills" role="group" aria-label="快速狀態篩選">
+          <button type="button" class="quick-chip" data-shop-quick-status="all" aria-pressed="${state.shopStatusFilter === "all" ? "true" : "false"}">全部</button>
+          <button type="button" class="quick-chip" data-shop-quick-status="pending" aria-pressed="${state.shopStatusFilter === "pending" ? "true" : "false"}">未買</button>
+          <button type="button" class="quick-chip" data-shop-quick-status="bought" aria-pressed="${state.shopStatusFilter === "bought" ? "true" : "false"}">已買</button>
+        </div>
+        <button
+          type="button"
+          id="btn-toggle-shop-filters"
+          class="btn filter-mobile-toggle ${secondaryFilterCount > 0 ? "is-active" : ""}"
+          aria-expanded="${state.shopFiltersMobileOpen ? "true" : "false"}"
+          aria-controls="shopping-filter-grid"
+        >
+          ${secondaryFilterCount > 0 ? `篩選 (${secondaryFilterCount})` : "篩選 / 排序"} ${state.shopFiltersMobileOpen ? "▴" : "▾"}
+        </button>
+      </div>
+
+      <div class="filter-grid ${state.shopFiltersMobileOpen ? "is-open" : ""}" id="shopping-filter-grid">
+        <select id="shop-status-filter" class="select filter-select filter-select-status ${state.shopStatusFilter !== "all" ? "is-active" : ""}" aria-label="購買狀態">
           <option value="all" ${state.shopStatusFilter === "all" ? "selected" : ""}>全部狀態</option>
           <option value="pending" ${state.shopStatusFilter === "pending" ? "selected" : ""}>只看未買</option>
           <option value="bought" ${state.shopStatusFilter === "bought" ? "selected" : ""}>只看已買</option>
@@ -358,5 +469,13 @@ export function renderShoppingTab() {
     <div id="shopping-results">
       ${renderShoppingResultsHtml(filtered)}
     </div>
+
+    <button
+      type="button"
+      id="btn-fab-add"
+      class="fab-add-btn ${state.composerMobileOpen ? "is-hidden" : ""}"
+      aria-label="新增購物項目"
+      title="新增商品"
+    >＋</button>
   `;
 }

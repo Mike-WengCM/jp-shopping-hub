@@ -22,6 +22,25 @@ export function applyTheme(theme) {
   if (meta) meta.setAttribute("content", theme === "dark" ? "#121417" : "#1e3a5f");
 }
 
+const BOUGHT_COLLAPSED_KEY = "jp_shop_bought_collapsed_v1";
+
+function getInitialBoughtCollapsed() {
+  try {
+    return localStorage.getItem(BOUGHT_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setBoughtSectionCollapsed(collapsed) {
+  state.boughtSectionCollapsed = Boolean(collapsed);
+  try {
+    localStorage.setItem(BOUGHT_COLLAPSED_KEY, state.boughtSectionCollapsed ? "1" : "0");
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export const state = {
   loading: true,
   theme: getInitialTheme(),
@@ -46,6 +65,7 @@ export const state = {
   settingsCategoryInput: "",
   settingsDirty: false,
   savingSettings: false,
+  fetchingFxRate: false,
 
   // Shopping data
   items: [],
@@ -55,6 +75,9 @@ export const state = {
   shopOwnerFilter: "all",
   shopTripFilter: "all",
   shopSort: "default", // default | price_asc | price_desc | category
+  shopFiltersMobileOpen: false,
+  boughtSectionCollapsed: getInitialBoughtCollapsed(),
+  ownerBreakdownOpen: false,
   inFlightItemIds: new Set(),
 
   // Connectivity / offline cache
@@ -93,19 +116,25 @@ export const state = {
   outletChangeFilter: "all", // all | drop | restock | new
   outletSearch: "",
   outletSort: "default",
+  outletFiltersMobileOpen: false,
   outletVisibleLimit: 60,
+  outletChangesBrand: "all",
+  outletChangesType: "all", // all | drop | restock | new | increase
+  outletChangesSearch: "",
   lastOutletSyncAt: 0,
   addingOutletUrl: "",
 
   // Modals
-  lightbox: null, // { src, title, note, url }
+  lightbox: null, // { id, isShoppingItem, isBought, priceJpy, qty, category, ownerName, src, title, note, url }
   editingItem: null,
   editingDraft: null,
   editImageFile: null,
   editImagePreview: "",
+  editImageUrl: "",
   removeEditImage: false,
   editMetaFetching: false,
   editAutoFilledMeta: { title: "", imageUrl: "", priceJpy: "" },
+  editDeleteConfirmArmed: false,
   savingEdit: false,
   lastFocusBeforeModal: null,
 
@@ -220,8 +249,10 @@ export function resetSessionState() {
   state.editingDraft = null;
   state.editImageFile = null;
   state.editImagePreview = "";
+  state.editImageUrl = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
+  state.editDeleteConfirmArmed = false;
   state.savingEdit = false;
   state.savingDraft = false;
   state.lastFocusBeforeModal = null;
@@ -259,6 +290,77 @@ export function hasActiveShoppingFilter() {
       state.shopOwnerFilter !== "all" ||
       state.shopTripFilter !== "all"
   );
+}
+
+export function countActiveShoppingSecondaryFilters() {
+  let n = 0;
+  if (state.shopCategoryFilter !== "all") n += 1;
+  if (state.shopOwnerFilter !== "all") n += 1;
+  if (state.shopTripFilter !== "all") n += 1;
+  if (state.shopSort !== "default") n += 1;
+  return n;
+}
+
+export function getOwnerBreakdownSummary() {
+  const ownersOrder = [...getAllOwners(), ""];
+  const map = new Map();
+  for (const name of ownersOrder) {
+    map.set(name, {
+      owner: name || "未指定對象",
+      pendingCount: 0,
+      pendingJpy: 0,
+      boughtCount: 0,
+      boughtJpy: 0,
+    });
+  }
+
+  for (const item of state.items) {
+    const key = String(item.owner_name || "").trim();
+    if (!map.has(key)) {
+      map.set(key, {
+        owner: key || "未指定對象",
+        pendingCount: 0,
+        pendingJpy: 0,
+        boughtCount: 0,
+        boughtJpy: 0,
+      });
+    }
+    const row = map.get(key);
+    const qty = Math.max(1, Number(item.quantity) || 1);
+    const sub = (Number(item.price_jpy) || 0) * qty;
+    if (item.is_bought) {
+      row.boughtCount += 1;
+      row.boughtJpy += sub;
+    } else {
+      row.pendingCount += 1;
+      row.pendingJpy += sub;
+    }
+  }
+
+  return [...map.values()].filter((r) => r.pendingCount > 0 || r.boughtCount > 0);
+}
+
+export function findSimilarShoppingItems({ title = "", productUrl = "", excludeId = "" } = {}) {
+  const cleanUrlKey = canonicalizeProductUrl(productUrl);
+  const normTitle = String(title || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!cleanUrlKey && normTitle.length < 2) return [];
+
+  const matches = [];
+  for (const item of state.items) {
+    if (excludeId && item.id === excludeId) continue;
+    const itemUrlKey = canonicalizeProductUrl(item.product_url);
+    const urlHit = Boolean(cleanUrlKey && itemUrlKey && cleanUrlKey === itemUrlKey);
+    const itemTitle = String(item.title || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const titleHit =
+      normTitle.length >= 2 &&
+      itemTitle.length >= 2 &&
+      (itemTitle === normTitle ||
+        (normTitle.length >= 4 && (itemTitle.includes(normTitle) || normTitle.includes(itemTitle))));
+    if (urlHit || titleHit) {
+      matches.push({ item, reason: urlHit ? "url" : "title" });
+    }
+  }
+  return matches.slice(0, 3);
 }
 
 export function sortShoppingItemsList(items) {
@@ -304,30 +406,77 @@ export function getFilteredShoppingItems() {
   return sortShoppingItemsList(filtered);
 }
 
-const OFFLINE_CACHE_PREFIX = "jp_shop_offline_cache_v1_";
+const OFFLINE_LEGACY_V1_PREFIX = "jp_shop_offline_cache_v1_";
+const OFFLINE_ITEMS_PREFIX = "jp_shop_offline_items_v2_";
+const OFFLINE_OUTLET_PREFIX = "jp_shop_offline_outlet_v2_";
 
 export function saveOfflineCache(userId) {
   if (!userId) return;
+  const savedAt = Date.now();
+  // Persist critical shopping list & settings independently from large Outlet catalog.
   try {
-    const payload = {
-      savedAt: Date.now(),
+    const itemsPayload = {
+      savedAt,
       settings: state.settings,
       items: state.items,
+    };
+    localStorage.setItem(`${OFFLINE_ITEMS_PREFIX}${userId}`, JSON.stringify(itemsPayload));
+    localStorage.removeItem(`${OFFLINE_LEGACY_V1_PREFIX}${userId}`);
+  } catch {
+    // Ignore localStorage quota exceeded errors.
+  }
+
+  try {
+    const outletPayload = {
+      savedAt,
       outletProducts: state.outletProducts,
       outletChanges: state.outletChanges,
     };
-    localStorage.setItem(`${OFFLINE_CACHE_PREFIX}${userId}`, JSON.stringify(payload));
+    localStorage.setItem(`${OFFLINE_OUTLET_PREFIX}${userId}`, JSON.stringify(outletPayload));
   } catch {
-    // Ignore localStorage quota exceeded errors.
+    // Outlet catalog may exceed quota on small browsers; shopping cache remains intact.
   }
 }
 
 export function loadOfflineCache(userId) {
   if (!userId) return null;
+  let itemsData = null;
+  let outletData = null;
+
   try {
-    const raw = localStorage.getItem(`${OFFLINE_CACHE_PREFIX}${userId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
+    const rawItems = localStorage.getItem(`${OFFLINE_ITEMS_PREFIX}${userId}`);
+    if (rawItems) {
+      const parsed = JSON.parse(rawItems);
+      if (parsed && typeof parsed === "object") itemsData = parsed;
+    }
+  } catch {
+    // Ignore malformed cache.
+  }
+
+  try {
+    const rawOutlet = localStorage.getItem(`${OFFLINE_OUTLET_PREFIX}${userId}`);
+    if (rawOutlet) {
+      const parsed = JSON.parse(rawOutlet);
+      if (parsed && typeof parsed === "object") outletData = parsed;
+    }
+  } catch {
+    // Ignore malformed cache.
+  }
+
+  if (itemsData || outletData) {
+    return {
+      savedAt: itemsData?.savedAt || outletData?.savedAt || 0,
+      settings: itemsData?.settings || null,
+      items: Array.isArray(itemsData?.items) ? itemsData.items : [],
+      outletProducts: Array.isArray(outletData?.outletProducts) ? outletData.outletProducts : [],
+      outletChanges: Array.isArray(outletData?.outletChanges) ? outletData.outletChanges : [],
+    };
+  }
+
+  try {
+    const rawLegacy = localStorage.getItem(`${OFFLINE_LEGACY_V1_PREFIX}${userId}`);
+    if (!rawLegacy) return null;
+    const parsed = JSON.parse(rawLegacy);
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
@@ -369,6 +518,42 @@ export function hasActiveOutletFilter() {
       state.outletType !== "all" ||
       state.outletChangeFilter !== "all" ||
       !state.outletOnlyInStock
+  );
+}
+
+export function countActiveOutletSecondaryFilters() {
+  let n = 0;
+  if (state.outletBrand !== "all") n += 1;
+  if (state.outletType !== "all") n += 1;
+  if (state.outletChangeFilter !== "all") n += 1;
+  if (state.outletSort !== "default") n += 1;
+  return n;
+}
+
+export function getOutletProductByUrl(rawUrl) {
+  const key = canonicalizeProductUrl(rawUrl);
+  if (!key) return null;
+  return state.outletProducts.find((p) => canonicalizeProductUrl(p.url) === key) || null;
+}
+
+export function getFilteredOutletChanges() {
+  const kw = state.outletChangesSearch.trim().toLowerCase();
+  return state.outletChanges.filter((c) => {
+    if (state.outletChangesBrand !== "all" && c.brand !== state.outletChangesBrand) return false;
+    if (state.outletChangesType !== "all" && c.change_type !== state.outletChangesType) return false;
+    if (kw) {
+      const text = `${c.brand} ${c.category} ${c.name} ${c.change_type}`.toLowerCase();
+      if (!text.includes(kw)) return false;
+    }
+    return true;
+  });
+}
+
+export function hasActiveOutletChangesFilter() {
+  return Boolean(
+    state.outletChangesSearch.trim() ||
+      state.outletChangesBrand !== "all" ||
+      state.outletChangesType !== "all"
   );
 }
 

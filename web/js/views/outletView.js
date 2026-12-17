@@ -1,8 +1,12 @@
 import { classifyOutletType, OUTLET_TYPES } from "../constants.js";
 import {
+  countActiveOutletSecondaryFilters,
   getAddedOutletUrlSet,
+  getFilteredOutletChanges,
   getFilteredOutletProducts,
+  getOutletProductByUrl,
   getOutletSyncEntries,
+  hasActiveOutletChangesFilter,
   hasActiveOutletFilter,
   state,
 } from "../state.js";
@@ -13,6 +17,20 @@ import {
   formatTwd,
   safeExternalUrl,
 } from "../utils.js";
+
+const CHANGE_LABELS = {
+  drop: "降價",
+  increase: "漲價",
+  restock: "補貨",
+  new: "新上架",
+};
+
+const CHANGE_BADGE_CLASSES = {
+  drop: "change-badge change-badge-drop",
+  increase: "change-badge change-badge-increase",
+  restock: "change-badge change-badge-restock",
+  new: "change-badge change-badge-new",
+};
 
 export function renderOutletCard(prod, addedUrlSet) {
   const jpyRate = state.settings.jpy_rate;
@@ -98,22 +116,154 @@ export function renderOutletResultsHtml(products) {
   `;
 }
 
+export function renderOutletChangesResultsHtml() {
+  if (state.outletChanges.length === 0) {
+    return `<div class="empty-state">尚無價格異動紀錄，爬蟲偵測到降價、漲價、補貨或新上架時會自動顯示於此。</div>`;
+  }
+
+  const changes = getFilteredOutletChanges();
+  if (changes.length === 0) {
+    return `<div class="empty-state">沒有符合篩選條件的異動紀錄，可點「清除篩選」查看全部。</div>`;
+  }
+
+  const jpyRate = state.settings.jpy_rate;
+  const addedUrlSet = getAddedOutletUrlSet();
+
+  const desktopRows = changes
+    .map((c) => {
+      const extUrl = safeExternalUrl(c.url);
+      const matchedProd = getOutletProductByUrl(c.url);
+      const thumbUrl = safeExternalUrl(c.image_url || matchedProd?.image_url);
+      const isAdded = addedUrlSet.has(canonicalizeProductUrl(c.url));
+      const busyKey = `change:${c.id}`;
+      const label = CHANGE_LABELS[c.change_type] || c.change_type;
+      const badgeCls = CHANGE_BADGE_CLASSES[c.change_type] || "change-badge";
+      const twdHtml =
+        typeof c.new_price === "number"
+          ? `<div class="outlet-meta num">約 ${formatTwd(c.new_price, jpyRate)}</div>`
+          : "";
+      const priceDesc =
+        c.old_price && c.new_price
+          ? `${formatJpy(c.old_price)} → ${formatJpy(c.new_price)}${c.diff_percent ? ` (${c.diff_percent}%)` : ""}`
+          : c.new_price_str || formatJpy(c.new_price) || "-";
+
+      return `
+        <tr>
+          <td class="num">${escapeHtml(String(c.recorded_at || "").slice(0, 16).replace("T", " "))}</td>
+          <td><span class="${badgeCls}">${escapeHtml(label)}</span></td>
+          <td>${escapeHtml(c.brand)}</td>
+          <td>
+            <div class="change-item-cell">
+              <button type="button" class="change-thumb-btn" data-action="change-lightbox" data-change-id="${escapeHtml(c.id)}" aria-label="放大查看 ${escapeHtml(c.name)}">
+                ${
+                  thumbUrl
+                    ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(c.name)}" loading="lazy" referrerpolicy="no-referrer" />`
+                    : `<span class="thumb-placeholder">無圖</span>`
+                }
+              </button>
+              <div class="change-item-name">
+                ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)}</a>` : escapeHtml(c.name)}
+              </div>
+            </div>
+          </td>
+          <td class="num">
+            <div>${escapeHtml(priceDesc)}</div>
+            ${twdHtml}
+          </td>
+          <td>
+            <button
+              type="button"
+              class="btn btn-compact ${isAdded ? "" : "btn-primary"}"
+              data-action="add-outlet-change"
+              data-change-id="${escapeHtml(c.id)}"
+              ${state.addingOutletUrl === busyKey ? "disabled" : ""}
+            >${state.addingOutletUrl === busyKey ? "加入中..." : isAdded ? "＋再加" : "＋清單"}</button>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  const mobileCards = changes
+    .map((c) => {
+      const extUrl = safeExternalUrl(c.url);
+      const matchedProd = getOutletProductByUrl(c.url);
+      const thumbUrl = safeExternalUrl(c.image_url || matchedProd?.image_url);
+      const isAdded = addedUrlSet.has(canonicalizeProductUrl(c.url));
+      const busyKey = `change:${c.id}`;
+      const label = CHANGE_LABELS[c.change_type] || c.change_type;
+      const badgeCls = CHANGE_BADGE_CLASSES[c.change_type] || "change-badge";
+      const rawTime = String(c.recorded_at || "").slice(5, 16).replace("T", " ").replace("-", "/");
+      const priceDesc =
+        c.old_price && c.new_price
+          ? `${formatJpy(c.old_price)} → ${formatJpy(c.new_price)}${c.diff_percent ? ` (${c.diff_percent}%)` : ""}`
+          : c.new_price_str || formatJpy(c.new_price) || "-";
+      const twdText = typeof c.new_price === "number" ? ` · 約 ${formatTwd(c.new_price, jpyRate)}` : "";
+
+      return `
+        <article class="surface change-card">
+          <div class="change-card-top">
+            <span class="${badgeCls}">${escapeHtml(label)}</span>
+            <span class="change-card-brand">${escapeHtml(c.brand)}</span>
+            <span class="change-card-time num">${escapeHtml(rawTime)}</span>
+          </div>
+          <div class="change-card-main">
+            <button type="button" class="change-thumb-btn" data-action="change-lightbox" data-change-id="${escapeHtml(c.id)}" aria-label="放大查看 ${escapeHtml(c.name)}">
+              ${
+                thumbUrl
+                  ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(c.name)}" loading="lazy" referrerpolicy="no-referrer" />`
+                  : `<span class="thumb-placeholder">無圖</span>`
+              }
+            </button>
+            <div class="change-card-info">
+              <div class="change-card-title">
+                ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)}</a>` : escapeHtml(c.name)}
+              </div>
+              <div class="change-card-price num">${escapeHtml(priceDesc)}${escapeHtml(twdText)}</div>
+            </div>
+          </div>
+          <div class="change-card-actions">
+            ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer" class="btn">看官網</a>` : ""}
+            <button
+              type="button"
+              class="btn ${isAdded ? "" : "btn-primary"}"
+              data-action="add-outlet-change"
+              data-change-id="${escapeHtml(c.id)}"
+              ${state.addingOutletUrl === busyKey ? "disabled" : ""}
+            >${state.addingOutletUrl === busyKey ? "加入中..." : isAdded ? "＋再加 1 件" : "＋清單"}</button>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="table-wrap changes-desktop">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>時間</th>
+            <th>類型</th>
+            <th>品牌</th>
+            <th>商品</th>
+            <th>價格變化</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>${desktopRows}</tbody>
+      </table>
+    </div>
+    <div class="changes-mobile">${mobileCards}</div>
+  `;
+}
+
 export function renderOutletTab() {
   const products = getFilteredOutletProducts();
+  const filteredChanges = getFilteredOutletChanges();
   const syncEntries = getOutletSyncEntries();
   const hasFilterOrSort = hasActiveOutletFilter() || state.outletSort !== "default";
-  const changeLabels = {
-    drop: "降價",
-    increase: "漲價",
-    restock: "補貨",
-    new: "新上架",
-  };
-  const changeBadgeClasses = {
-    drop: "change-badge change-badge-drop",
-    increase: "change-badge change-badge-increase",
-    restock: "change-badge change-badge-restock",
-    new: "change-badge change-badge-new",
-  };
+  const secondaryFilterCount = countActiveOutletSecondaryFilters();
+  const hasChangesFilter = hasActiveOutletChangesFilter();
 
   const syncHtml = syncEntries.length
     ? `
@@ -146,25 +296,19 @@ export function renderOutletTab() {
     <div class="outlet-subbar">
       <div class="nav-segmented" role="tablist" aria-label="Outlet 檢視模式">
         <button type="button" class="nav-tab" id="outlet-products-tab-btn" data-outlet-mode="products" aria-selected="${state.outletMode === "products"}">商品牆 (${products.length})</button>
-        <button type="button" class="nav-tab" data-outlet-mode="changes" aria-selected="${state.outletMode === "changes"}">價格異動 (${state.outletChanges.length})</button>
+        <button type="button" class="nav-tab" id="outlet-changes-tab-btn" data-outlet-mode="changes" aria-selected="${state.outletMode === "changes"}">價格異動 (${filteredChanges.length})</button>
       </div>
-      ${
-        state.outletMode === "products"
-          ? `
-            <label class="outlet-owner-control" for="outlet-default-owner">
-              <span>＋清單歸屬</span>
-              <select id="outlet-default-owner" class="select filter-select select-compact" aria-label="Outlet 加入購物清單對象">
-                ${state.settings.owners
-                  .map(
-                    (o) =>
-                      `<option value="${escapeHtml(o)}" ${state.draftOwner === o ? "selected" : ""}>${escapeHtml(o)}</option>`
-                  )
-                  .join("")}
-              </select>
-            </label>
-          `
-          : ""
-      }
+      <label class="outlet-owner-control" for="outlet-default-owner">
+        <span>＋清單歸屬</span>
+        <select id="outlet-default-owner" class="select filter-select select-compact" aria-label="Outlet 加入購物清單對象">
+          ${state.settings.owners
+            .map(
+              (o) =>
+                `<option value="${escapeHtml(o)}" ${state.draftOwner === o ? "selected" : ""}>${escapeHtml(o)}</option>`
+            )
+            .join("")}
+        </select>
+      </label>
     </div>
 
     ${
@@ -178,7 +322,24 @@ export function renderOutletTab() {
               </svg>
               <input id="outlet-search" type="search" class="input input-search" placeholder="搜尋名稱、品牌或品項（如背包、皮夾）" value="${escapeHtml(state.outletSearch)}" />
             </div>
-            <div class="filter-grid">
+
+            <div class="filter-mobile-bar">
+              <label class="toggle-pill" for="outlet-in-stock-mobile">
+                <input id="outlet-in-stock-mobile" type="checkbox" ${state.outletOnlyInStock ? "checked" : ""} />
+                <span>只看有庫存</span>
+              </label>
+              <button
+                type="button"
+                id="btn-toggle-outlet-filters"
+                class="btn filter-mobile-toggle ${secondaryFilterCount > 0 ? "is-active" : ""}"
+                aria-expanded="${state.outletFiltersMobileOpen ? "true" : "false"}"
+                aria-controls="outlet-filter-grid"
+              >
+                ${secondaryFilterCount > 0 ? `篩選 (${secondaryFilterCount})` : "篩選 / 排序"} ${state.outletFiltersMobileOpen ? "▴" : "▾"}
+              </button>
+            </div>
+
+            <div class="filter-grid ${state.outletFiltersMobileOpen ? "is-open" : ""}" id="outlet-filter-grid">
               <select id="outlet-brand" class="select filter-select ${state.outletBrand !== "all" ? "is-active" : ""}" aria-label="品牌">
                 <option value="all" ${state.outletBrand === "all" ? "selected" : ""}>全部品牌</option>
                 <option value="Michael Kors" ${state.outletBrand === "Michael Kors" ? "selected" : ""}>Michael Kors</option>
@@ -204,7 +365,7 @@ export function renderOutletTab() {
               </select>
             </div>
             <div class="filter-footer">
-              <label class="toggle-pill" for="outlet-in-stock">
+              <label class="toggle-pill filter-desktop-stock" for="outlet-in-stock">
                 <input id="outlet-in-stock" type="checkbox" ${state.outletOnlyInStock ? "checked" : ""} />
                 <span>只看有庫存</span>
               </label>
@@ -222,74 +383,41 @@ export function renderOutletTab() {
           </div>
         `
         : `
-          ${
-            state.outletChanges.length === 0
-              ? `<div class="empty-state">尚無價格異動紀錄，爬蟲偵測到降價、漲價、補貨或新上架時會自動顯示於此。</div>`
-              : `
-                <div class="table-wrap changes-desktop">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>時間</th>
-                        <th>類型</th>
-                        <th>品牌</th>
-                        <th>商品</th>
-                        <th>價格變化</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${state.outletChanges
-                        .map((c) => {
-                          const extUrl = safeExternalUrl(c.url);
-                          const label = changeLabels[c.change_type] || c.change_type;
-                          const badgeCls = changeBadgeClasses[c.change_type] || "change-badge";
-                          const priceDesc =
-                            c.old_price && c.new_price
-                              ? `${formatJpy(c.old_price)} → ${formatJpy(c.new_price)}${c.diff_percent ? ` (${c.diff_percent}%)` : ""}`
-                              : c.new_price_str || formatJpy(c.new_price) || "-";
-                          return `
-                            <tr>
-                              <td class="num">${escapeHtml(String(c.recorded_at || "").slice(0, 16).replace("T", " "))}</td>
-                              <td><span class="${badgeCls}">${escapeHtml(label)}</span></td>
-                              <td>${escapeHtml(c.brand)}</td>
-                              <td>${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)}</a>` : escapeHtml(c.name)}</td>
-                              <td class="num">${escapeHtml(priceDesc)}</td>
-                            </tr>
-                          `;
-                        })
-                        .join("")}
-                    </tbody>
-                  </table>
-                </div>
-                <div class="changes-mobile">
-                  ${state.outletChanges
-                    .map((c) => {
-                      const extUrl = safeExternalUrl(c.url);
-                      const label = changeLabels[c.change_type] || c.change_type;
-                      const badgeCls = changeBadgeClasses[c.change_type] || "change-badge";
-                      const rawTime = String(c.recorded_at || "").slice(5, 16).replace("T", " ").replace("-", "/");
-                      const priceDesc =
-                        c.old_price && c.new_price
-                          ? `${formatJpy(c.old_price)} → ${formatJpy(c.new_price)}${c.diff_percent ? ` (${c.diff_percent}%)` : ""}`
-                          : c.new_price_str || formatJpy(c.new_price) || "-";
-                      return `
-                        <article class="surface change-card">
-                          <div class="change-card-top">
-                            <span class="${badgeCls}">${escapeHtml(label)}</span>
-                            <span class="change-card-brand">${escapeHtml(c.brand)}</span>
-                            <span class="change-card-time num">${escapeHtml(rawTime)}</span>
-                          </div>
-                          <div class="change-card-title">
-                            ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)}</a>` : escapeHtml(c.name)}
-                          </div>
-                          <div class="change-card-price num">${escapeHtml(priceDesc)}</div>
-                        </article>
-                      `;
-                    })
-                    .join("")}
-                </div>
-              `
-          }
+          <section class="surface filter-panel" id="outlet-changes-toolbar" aria-label="篩選價格異動">
+            <div class="filter-search-wrap">
+              <svg class="filter-search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="9" cy="9" r="5.75" stroke="currentColor" stroke-width="1.75" />
+                <path d="M13.5 13.5L17 17" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+              </svg>
+              <input id="outlet-changes-search" type="search" class="input input-search" placeholder="搜尋異動商品名稱或品牌..." value="${escapeHtml(state.outletChangesSearch)}" />
+            </div>
+            <div class="filter-grid is-open">
+              <select id="outlet-changes-type" class="select filter-select ${state.outletChangesType !== "all" ? "is-active" : ""}" aria-label="異動類型">
+                <option value="all" ${state.outletChangesType === "all" ? "selected" : ""}>全部異動</option>
+                <option value="drop" ${state.outletChangesType === "drop" ? "selected" : ""}>只看降價</option>
+                <option value="restock" ${state.outletChangesType === "restock" ? "selected" : ""}>只看補貨</option>
+                <option value="new" ${state.outletChangesType === "new" ? "selected" : ""}>只看新上架</option>
+                <option value="increase" ${state.outletChangesType === "increase" ? "selected" : ""}>只看漲價</option>
+              </select>
+              <select id="outlet-changes-brand" class="select filter-select ${state.outletChangesBrand !== "all" ? "is-active" : ""}" aria-label="品牌篩選">
+                <option value="all" ${state.outletChangesBrand === "all" ? "selected" : ""}>全部品牌</option>
+                <option value="Michael Kors" ${state.outletChangesBrand === "Michael Kors" ? "selected" : ""}>Michael Kors</option>
+                <option value="Coach" ${state.outletChangesBrand === "Coach" ? "selected" : ""}>Coach</option>
+              </select>
+            </div>
+            <div class="filter-footer" id="outlet-changes-filter-footer" ${hasChangesFilter ? "" : "hidden"}>
+              <button
+                type="button"
+                id="btn-reset-outlet-changes-filters"
+                class="btn btn-ghost filter-reset-btn"
+                ${hasChangesFilter ? "" : "hidden"}
+              >清除篩選</button>
+            </div>
+          </section>
+
+          <div id="outlet-changes-results">
+            ${renderOutletChangesResultsHtml()}
+          </div>
         `
     }
   `;

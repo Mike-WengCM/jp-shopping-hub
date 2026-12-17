@@ -1,13 +1,16 @@
+import { isClipboardReadSupported } from "../imageUtils.js";
 import { getAllCategories, getAllOwners, getItemImageSrc, state } from "../state.js";
-import { escapeHtml, safeExternalUrl } from "../utils.js";
+import { escapeHtml, formatJpy, formatTwd, safeExternalUrl } from "../utils.js";
 
 export function renderEditMediaRowHtml() {
   const it = state.editingItem;
   if (!it) return "";
   const preview = state.removeEditImage ? "" : (state.editImagePreview || getItemImageSrc(it));
+  const canPaste = isClipboardReadSupported();
   return `
     <label class="btn" for="edit-file">更換圖片</label>
     <input id="edit-file" type="file" accept="image/*" class="sr-only" />
+    ${canPaste ? `<button type="button" class="btn" id="btn-paste-edit-image">貼上圖片</button>` : ""}
     ${
       preview
         ? `
@@ -27,6 +30,12 @@ export function renderModals() {
   if (state.lightbox) {
     const lb = state.lightbox;
     const ext = safeExternalUrl(lb.url);
+    const jpyRate = state.settings.jpy_rate;
+    const qty = Math.max(1, Number(lb.qty) || 1);
+    const unitPrice = typeof lb.priceJpy === "number" ? lb.priceJpy : null;
+    const totalPrice = unitPrice !== null ? unitPrice * qty : null;
+    const metaText = [lb.category, lb.ownerName].filter(Boolean).join(" · ");
+
     html += `
       <div class="modal-backdrop" id="lightbox-backdrop">
         <div class="lightbox-card" role="dialog" aria-modal="true" aria-label="放大商品圖片">
@@ -35,8 +44,39 @@ export function renderModals() {
             <button type="button" class="btn btn-ghost" id="close-lightbox">關閉</button>
           </div>
           ${lb.src ? `<img src="${escapeHtml(lb.src)}" alt="${escapeHtml(lb.title)}" referrerpolicy="no-referrer" />` : `<div class="empty-state">此項目沒有圖片</div>`}
-          ${lb.note ? `<p style="margin:0;color:var(--text-muted);">${escapeHtml(lb.note)}</p>` : ""}
-          ${ext ? `<a href="${escapeHtml(ext)}" target="_blank" rel="noopener noreferrer" class="btn" style="align-self:flex-start;">開啟商品原網址</a>` : ""}
+          ${
+            metaText || totalPrice !== null
+              ? `
+                <div class="lightbox-meta-row">
+                  ${metaText ? `<span class="lightbox-meta-tag">${escapeHtml(metaText)}</span>` : ""}
+                  ${
+                    totalPrice !== null
+                      ? `<span class="lightbox-price num">數量 ${qty} · ${formatJpy(totalPrice)}${qty > 1 ? `（單 ${formatJpy(unitPrice)}）` : ""} · 約 ${formatTwd(totalPrice, jpyRate)}</span>`
+                      : lb.isShoppingItem
+                      ? `<span class="lightbox-meta-tag num">數量 ${qty}</span>`
+                      : ""
+                  }
+                </div>
+              `
+              : ""
+          }
+          ${lb.note ? `<p class="lightbox-note">${escapeHtml(lb.note)}</p>` : ""}
+          <div class="lightbox-actions">
+            ${
+              lb.isShoppingItem && lb.id
+                ? `
+                  <button
+                    type="button"
+                    class="check-btn ${lb.isBought ? "checked" : ""}"
+                    data-action="lightbox-toggle-bought"
+                    data-id="${escapeHtml(lb.id)}"
+                    ${state.inFlightItemIds.has(lb.id) ? "disabled" : ""}
+                  >${lb.isBought ? "✓ 已買到" : "標記已買"}</button>
+                `
+                : ""
+            }
+            ${ext ? `<a href="${escapeHtml(ext)}" target="_blank" rel="noopener noreferrer" class="btn">開啟商品原網址</a>` : ""}
+          </div>
         </div>
       </div>
     `;
@@ -49,7 +89,7 @@ export function renderModals() {
 
     html += `
       <div class="modal-backdrop" id="edit-backdrop">
-        <div class="modal-card" role="dialog" aria-modal="true" aria-label="編輯商品">
+        <div class="modal-card" id="edit-modal-card" role="dialog" aria-modal="true" aria-label="編輯商品">
           <div class="modal-header">
             <h2>編輯商品</h2>
             <button type="button" class="btn btn-ghost" id="close-edit">取消</button>
@@ -115,11 +155,21 @@ export function renderModals() {
               <div class="composer-media-row" id="edit-media-row" style="margin-top:0;">
                 ${renderEditMediaRowHtml()}
               </div>
-              <p class="help-text composer-hint-desktop">支援 Ctrl+V 直接貼上截圖替換圖片。</p>
+              <p class="help-text composer-hint-desktop">支援 Ctrl+V 貼上或拖曳圖片至此替換。</p>
             </div>
-            <button type="submit" id="btn-save-edit" class="btn btn-primary" style="width:100%" ${state.savingEdit ? "disabled" : ""}>
-              ${state.savingEdit ? "儲存中..." : "儲存變更"}
-            </button>
+            <div class="modal-footer-actions">
+              <button type="submit" id="btn-save-edit" class="btn btn-primary" ${state.savingEdit ? "disabled" : ""}>
+                ${state.savingEdit ? "儲存中..." : "儲存變更"}
+              </button>
+              <button
+                type="button"
+                id="btn-edit-delete-item"
+                class="btn ${state.editDeleteConfirmArmed ? "btn-danger-solid" : "btn-danger"}"
+                ${state.savingEdit ? "disabled" : ""}
+              >
+                ${state.editDeleteConfirmArmed ? "再點一次確認刪除" : "刪除商品"}
+              </button>
+            </div>
           </form>
         </div>
       </div>

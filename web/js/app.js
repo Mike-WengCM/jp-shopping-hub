@@ -1,15 +1,25 @@
 import { exportBackupZip, exportShoppingCsv, importBackupZip } from "./backup.js";
 import { DEFAULT_CATEGORIES, parseTagInput } from "./constants.js";
-import { compressImageFile, extractClipboardImage } from "./imageUtils.js";
+import {
+  compressImageFile,
+  extractClipboardImage,
+  extractDroppedImage,
+  readImageFromClipboard,
+} from "./imageUtils.js";
 import {
   applyLoadedSettings,
   applyTheme,
+  countActiveOutletSecondaryFilters,
+  countActiveShoppingSecondaryFilters,
   getAllCategories,
   getAllOwners,
   getAllTrips,
+  getFilteredOutletChanges,
   getFilteredOutletProducts,
   getFilteredShoppingItems,
   getItemImageSrc,
+  getOutletProductByUrl,
+  hasActiveOutletChangesFilter,
   hasActiveOutletFilter,
   hasActiveShoppingFilter,
   loadOfflineCache,
@@ -19,6 +29,7 @@ import {
   revokeEditPreview,
   saveDefaultOwner,
   saveOfflineCache,
+  setBoughtSectionCollapsed,
   sortShoppingItemsList,
   state,
   syncSettingsDraftFromState,
@@ -34,12 +45,24 @@ import {
   saveLocalConfig,
   STORAGE_BUCKET,
 } from "./supabaseClient.js";
-import { escapeHtml, extractShareTextAndUrl, safeExternalUrl, showToast } from "./utils.js";
+import {
+  escapeHtml,
+  extractShareTextAndUrl,
+  formatJpy,
+  safeExternalUrl,
+  showToast,
+} from "./utils.js";
 import { renderEditMediaRowHtml, renderModals } from "./views/modalsView.js";
-import { renderOutletResultsHtml, renderOutletTab } from "./views/outletView.js";
+import {
+  renderOutletChangesResultsHtml,
+  renderOutletResultsHtml,
+  renderOutletTab,
+} from "./views/outletView.js";
 import { renderSettingsTab, renderTagChipsHtml } from "./views/settingsView.js";
 import {
+  renderComposerDupWarningHtml,
   renderDraftTwdHintText,
+  renderOwnerBreakdownHtml,
   renderShoppingComposerMediaHtml,
   renderShoppingResultsHtml,
   renderShoppingSummaryHtml,
@@ -48,8 +71,10 @@ import {
 
 let urlMetaTimer = null;
 let outletSearchTimer = null;
+let outletChangesSearchTimer = null;
 let realtimeChannel = null;
 let realtimeRefreshTimer = null;
+let editDeleteTimer = null;
 let eventsBound = false;
 
 async function resolveItemImages(items) {
@@ -467,6 +492,7 @@ async function handleFetchUrlMeta(rawUrl, { force = false } = {}) {
         ? `已帶入：${filled.join("、")}`
         : "已讀取網頁，但未偵測到可自動帶入的標題或圖片";
       state.metaStatusIsError = false;
+      updateComposerDupWarning();
     } else {
       if (urlChanged) clearStaleAutoFilledDraftFields();
       state.metaStatusText = "無法自動讀取該網頁資訊，可按「重抓」或手動填寫";
@@ -558,9 +584,9 @@ async function handleEditFetchMeta() {
       if (canReplaceImage && data.image_url) {
         const safeImg = safeExternalUrl(data.image_url);
         if (safeImg) {
-          editing.image_path = "";
-          editing.image_url = safeImg;
+          state.editImageFile = null;
           state.editImagePreview = safeImg;
+          state.editImageUrl = safeImg;
           state.editAutoFilledMeta.imageUrl = safeImg;
           state.removeEditImage = false;
           updateEditMediaRow();
@@ -639,6 +665,7 @@ async function handleSaveDraft(e) {
     clearComposerInputsDom();
     syncDraftRefetchBtn();
     updateComposerMediaRow();
+    updateComposerDupWarning();
     updateDraftTwdHint();
     syncComposerDraftBadge();
     updateShoppingSummary();
@@ -668,6 +695,10 @@ async function handleToggleBought(itemId) {
   state.inFlightItemIds.add(itemId);
   item.is_bought = nextBought;
   item.bought_at = boughtAt;
+  if (state.lightbox?.isShoppingItem && state.lightbox.id === itemId) {
+    state.lightbox.isBought = nextBought;
+    renderModalRoot();
+  }
   state.items = sortShoppingItemsList(state.items);
   updateShoppingSummary();
   updateShoppingResults();
@@ -682,10 +713,16 @@ async function handleToggleBought(itemId) {
   } catch (err) {
     item.is_bought = prevBought;
     item.bought_at = prevBoughtAt;
+    if (state.lightbox?.isShoppingItem && state.lightbox.id === itemId) {
+      state.lightbox.isBought = prevBought;
+    }
     state.items = sortShoppingItemsList(state.items);
     showToast(`更新失敗：${err.message || err}`, true);
   } finally {
     state.inFlightItemIds.delete(itemId);
+    if (state.lightbox?.isShoppingItem && state.lightbox.id === itemId) {
+      renderModalRoot();
+    }
     updateShoppingSummary();
     updateShoppingResults();
   }
@@ -723,14 +760,14 @@ async function handleChangeQuantity(itemId, delta) {
   }
 }
 
-async function handleDeleteItem(itemId) {
-  if (!guardOnline() || state.inFlightItemIds.has(itemId)) return;
+async function deleteShoppingItemById(itemId, { skipConfirm = false } = {}) {
+  if (!guardOnline() || state.inFlightItemIds.has(itemId)) return false;
   const item = state.items.find((i) => i.id === itemId);
-  if (!item) return;
-  if (!window.confirm(`確定要刪除「${item.title}」嗎？`)) return;
+  if (!item) return false;
+  if (!skipConfirm && !window.confirm(`確定要刪除「${item.title}」嗎？`)) return false;
 
   const supabase = getSupabase();
-  if (!supabase) return;
+  if (!supabase) return false;
   state.inFlightItemIds.add(itemId);
   updateShoppingResults();
 
@@ -746,15 +783,22 @@ async function handleDeleteItem(itemId) {
     updateShoppingFilterSelects();
     updateShoppingResults();
     showToast("已刪除商品");
+    return true;
   } catch (err) {
     showToast(`刪除失敗：${err.message || err}`, true);
+    return false;
   } finally {
     state.inFlightItemIds.delete(itemId);
     updateShoppingResults();
   }
 }
 
+function isCoarsePointerDevice() {
+  return Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+}
+
 async function openEditModal(item) {
+  clearTimeout(editDeleteTimer);
   state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   revokeEditPreview();
   state.editingItem = { ...item };
@@ -770,22 +814,29 @@ async function openEditModal(item) {
   };
   state.editImageFile = null;
   state.editImagePreview = await ensureItemImageFresh(item);
+  state.editImageUrl = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
   state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "" };
+  state.editDeleteConfirmArmed = false;
   renderModalRoot();
-  requestAnimationFrame(() => document.getElementById("edit-title")?.focus());
+  if (!isCoarsePointerDevice()) {
+    requestAnimationFrame(() => document.getElementById("edit-title")?.focus());
+  }
 }
 
 function closeEditModal() {
+  clearTimeout(editDeleteTimer);
   revokeEditPreview();
   state.editingItem = null;
   state.editingDraft = null;
   state.editImageFile = null;
   state.editImagePreview = "";
+  state.editImageUrl = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
   state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "" };
+  state.editDeleteConfirmArmed = false;
   renderModalRoot();
   const prev = state.lastFocusBeforeModal;
   state.lastFocusBeforeModal = null;
@@ -796,6 +847,13 @@ async function openItemLightbox(item) {
   state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const src = await ensureItemImageFresh(item);
   state.lightbox = {
+    id: item.id,
+    isShoppingItem: true,
+    isBought: Boolean(item.is_bought),
+    priceJpy: typeof item.price_jpy === "number" ? item.price_jpy : null,
+    qty: Math.max(1, Number(item.quantity) || 1),
+    category: item.category || "",
+    ownerName: item.owner_name || "",
     src,
     title: item.title,
     note: item.note,
@@ -839,13 +897,15 @@ async function handleSaveEdit(e) {
       if (nextImagePath) oldPathToDelete = nextImagePath;
       nextImagePath = "";
       nextImageUrl = "";
-    }
-
-    if (state.editImageFile) {
+    } else if (state.editImageFile) {
       newlyUploadedPath = await uploadCompressedImage(state.editImageFile);
       if (nextImagePath) oldPathToDelete = nextImagePath;
       nextImagePath = newlyUploadedPath;
       nextImageUrl = "";
+    } else if (state.editImageUrl) {
+      if (nextImagePath) oldPathToDelete = nextImagePath;
+      nextImagePath = "";
+      nextImageUrl = state.editImageUrl;
     }
 
     const title = String(draft.title || "").trim() || "未命名商品";
@@ -909,28 +969,35 @@ async function handleSaveEdit(e) {
   }
 }
 
-async function handleAddOutletToList(outletUrlKey) {
+async function insertOutletItemToShoppingList({
+  busyKey,
+  brand,
+  name,
+  imageUrl,
+  productUrl,
+  category,
+  salePrice,
+  onDone,
+}) {
   if (!guardOnline()) return;
-  const prod = state.outletProducts.find((p) => p.url_key === outletUrlKey);
-  if (!prod) return;
   const supabase = getSupabase();
   if (!supabase || !state.session) return;
 
-  state.addingOutletUrl = outletUrlKey;
-  updateOutletResults();
+  state.addingOutletUrl = busyKey;
+  onDone();
   try {
     const ownerName = state.draftOwner || state.settings.owners[0] || "";
     const payload = {
       trip_name: state.settings.active_trip || "2026 日本行",
-      title: `${prod.brand}｜${prod.name}`,
+      title: `${brand}｜${name}`,
       image_path: "",
-      image_url: safeExternalUrl(prod.image_url),
-      product_url: safeExternalUrl(prod.url),
+      image_url: safeExternalUrl(imageUrl),
+      product_url: safeExternalUrl(productUrl),
       category: "Outlet/服飾",
-      price_jpy: typeof prod.sale_price === "number" ? prod.sale_price : null,
+      price_jpy: typeof salePrice === "number" ? salePrice : null,
       quantity: 1,
       owner_name: ownerName,
-      note: prod.category ? `分類：${prod.category}` : "",
+      note: category ? `分類：${category}` : "",
       is_bought: false,
       created_by: state.session.user.id,
     };
@@ -943,13 +1010,44 @@ async function handleAddOutletToList(outletUrlKey) {
     state.items = sortShoppingItemsList([data, ...state.items]);
     saveOfflineCache(state.session.user.id);
     const ownerNote = ownerName ? `（${ownerName}）` : "";
-    showToast(`已將「${prod.name}」加入購物清單${ownerNote}`);
+    showToast(`已將「${name}」加入購物清單${ownerNote}`);
   } catch (err) {
     showToast(`加入失敗：${err.message || err}`, true);
   } finally {
     state.addingOutletUrl = "";
-    updateOutletResults();
+    onDone();
   }
+}
+
+async function handleAddOutletToList(outletUrlKey) {
+  const prod = state.outletProducts.find((p) => p.url_key === outletUrlKey);
+  if (!prod) return;
+  await insertOutletItemToShoppingList({
+    busyKey: outletUrlKey,
+    brand: prod.brand,
+    name: prod.name,
+    imageUrl: prod.image_url,
+    productUrl: prod.url,
+    category: prod.category,
+    salePrice: prod.sale_price,
+    onDone: updateOutletResults,
+  });
+}
+
+async function handleAddOutletChangeToList(changeId) {
+  const ch = state.outletChanges.find((c) => String(c.id) === String(changeId));
+  if (!ch) return;
+  const matched = getOutletProductByUrl(ch.url);
+  await insertOutletItemToShoppingList({
+    busyKey: `change:${ch.id}`,
+    brand: ch.brand || matched?.brand || "",
+    name: ch.name || matched?.name || "",
+    imageUrl: ch.image_url || matched?.image_url || "",
+    productUrl: ch.url || matched?.url || "",
+    category: ch.category || matched?.category || "",
+    salePrice: typeof ch.new_price === "number" ? ch.new_price : matched?.sale_price ?? null,
+    onDone: updateOutletChangesResults,
+  });
 }
 
 function getTagGroupArray(group) {
@@ -1254,6 +1352,13 @@ function render() {
 function updateShoppingSummary() {
   const el = document.getElementById("shopping-summary");
   if (el) el.innerHTML = renderShoppingSummaryHtml();
+  const breakdownEl = document.getElementById("owner-breakdown-panel");
+  if (breakdownEl) breakdownEl.innerHTML = renderOwnerBreakdownHtml();
+}
+
+function updateComposerDupWarning() {
+  const el = document.getElementById("composer-dup-warning");
+  if (el) el.innerHTML = renderComposerDupWarningHtml();
 }
 
 function syncFilterSelectActiveStates() {
@@ -1267,19 +1372,52 @@ function syncFilterSelectActiveStates() {
     ["outlet-type", state.outletType !== "all"],
     ["outlet-change-filter", state.outletChangeFilter !== "all"],
     ["outlet-sort", state.outletSort !== "default"],
+    ["outlet-changes-type", state.outletChangesType !== "all"],
+    ["outlet-changes-brand", state.outletChangesBrand !== "all"],
   ];
   for (const [id, active] of pairs) {
     document.getElementById(id)?.classList.toggle("is-active", active);
   }
 }
 
+function syncShopMobileFilterUi() {
+  const grid = document.getElementById("shopping-filter-grid");
+  const toggleBtn = document.getElementById("btn-toggle-shop-filters");
+  const count = countActiveShoppingSecondaryFilters();
+  if (grid) grid.classList.toggle("is-open", state.shopFiltersMobileOpen);
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", state.shopFiltersMobileOpen ? "true" : "false");
+    toggleBtn.classList.toggle("is-active", count > 0);
+    toggleBtn.textContent = `${count > 0 ? `篩選 (${count})` : "篩選 / 排序"} ${state.shopFiltersMobileOpen ? "▴" : "▾"}`;
+  }
+  document.querySelectorAll("[data-shop-quick-status]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", btn.dataset.shopQuickStatus === state.shopStatusFilter ? "true" : "false");
+  });
+}
+
+function syncOutletMobileFilterUi() {
+  const grid = document.getElementById("outlet-filter-grid");
+  const toggleBtn = document.getElementById("btn-toggle-outlet-filters");
+  const count = countActiveOutletSecondaryFilters();
+  if (grid) grid.classList.toggle("is-open", state.outletFiltersMobileOpen);
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", state.outletFiltersMobileOpen ? "true" : "false");
+    toggleBtn.classList.toggle("is-active", count > 0);
+    toggleBtn.textContent = `${count > 0 ? `篩選 (${count})` : "篩選 / 排序"} ${state.outletFiltersMobileOpen ? "▴" : "▾"}`;
+  }
+}
+
 function syncComposerMobileState() {
   const composer = document.getElementById("shopping-composer");
   const toggleBtn = document.getElementById("btn-toggle-composer");
+  const fabBtn = document.getElementById("btn-fab-add");
   if (composer) composer.classList.toggle("is-open", state.composerMobileOpen);
   if (toggleBtn) {
     toggleBtn.setAttribute("aria-expanded", state.composerMobileOpen ? "true" : "false");
     toggleBtn.textContent = state.composerMobileOpen ? "收合 ▴" : "＋ 新增商品 ▾";
+  }
+  if (fabBtn) {
+    fabBtn.classList.toggle("is-hidden", state.composerMobileOpen);
   }
 }
 
@@ -1306,6 +1444,7 @@ function updateShoppingResults() {
   container.innerHTML = renderShoppingResultsHtml(getFilteredShoppingItems());
   updateResetShopFiltersBtn();
   syncFilterSelectActiveStates();
+  syncShopMobileFilterUi();
 }
 
 function updateResetShopFiltersBtn() {
@@ -1366,9 +1505,43 @@ function resetOutletFilters() {
     const el = document.getElementById(id);
     if (el) el.value = val;
   }
-  const stockCb = document.getElementById("outlet-in-stock");
-  if (stockCb) stockCb.checked = true;
+  for (const cbId of ["outlet-in-stock", "outlet-in-stock-mobile"]) {
+    const stockCb = document.getElementById(cbId);
+    if (stockCb) stockCb.checked = true;
+  }
   updateOutletResults();
+}
+
+function updateOutletChangesResults() {
+  const container = document.getElementById("outlet-changes-results");
+  if (container) {
+    container.innerHTML = renderOutletChangesResultsHtml();
+  }
+  const filtered = getFilteredOutletChanges();
+  const tabBtn = document.getElementById("outlet-changes-tab-btn");
+  if (tabBtn) tabBtn.textContent = `價格異動 (${filtered.length})`;
+  const active = hasActiveOutletChangesFilter();
+  const btn = document.getElementById("btn-reset-outlet-changes-filters");
+  if (btn) btn.hidden = !active;
+  const footer = document.getElementById("outlet-changes-filter-footer");
+  if (footer) footer.hidden = !active;
+  syncFilterSelectActiveStates();
+}
+
+function resetOutletChangesFilters() {
+  state.outletChangesSearch = "";
+  state.outletChangesBrand = "all";
+  state.outletChangesType = "all";
+  const map = {
+    "outlet-changes-search": "",
+    "outlet-changes-brand": "all",
+    "outlet-changes-type": "all",
+  };
+  for (const [id, val] of Object.entries(map)) {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  }
+  updateOutletChangesResults();
 }
 
 function updateShoppingFilterSelects() {
@@ -1497,6 +1670,187 @@ function updateOutletResults() {
   if (tabBtn) tabBtn.textContent = `商品牆 (${products.length})`;
   updateResetOutletFiltersBtn();
   syncFilterSelectActiveStates();
+  syncOutletMobileFilterUi();
+}
+
+function applyDraftImageFile(file, toastMessage = "") {
+  if (!file) return;
+  revokeDraftPreview();
+  state.draftImageFile = file;
+  state.draftImagePreview = URL.createObjectURL(file);
+  if (!state.composerMobileOpen) {
+    state.composerMobileOpen = true;
+    syncComposerMobileState();
+  }
+  updateComposerMediaRow();
+  syncComposerDraftBadge();
+  if (toastMessage) showToast(toastMessage);
+}
+
+function applyEditImageFile(file, toastMessage = "") {
+  if (!file) return;
+  revokeEditPreview();
+  state.editImageFile = file;
+  state.editImagePreview = URL.createObjectURL(file);
+  state.editImageUrl = "";
+  state.removeEditImage = false;
+  updateEditMediaRow();
+  if (toastMessage) showToast(toastMessage);
+}
+
+// IMPORTANT: keep navigator.clipboard.read() synchronous on click for iOS Safari activation.
+function handleClipboardPasteButtonClick(mode) {
+  const readPromise = readImageFromClipboard();
+  readPromise.then((result) => {
+    if (result.status === "ok" && result.file) {
+      if (mode === "edit") {
+        if (!state.editingItem) return;
+        applyEditImageFile(result.file, "已貼上剪貼簿圖片，按「儲存變更」即可套用");
+      } else {
+        applyDraftImageFile(result.file, "已貼上剪貼簿圖片，按「＋ 加入清單」即可儲存");
+      }
+      return;
+    }
+
+    if (result.status === "url" && result.imageUrl) {
+      if (mode === "edit") {
+        if (!state.editingItem) return;
+        revokeEditPreview();
+        state.editImageFile = null;
+        state.editImagePreview = result.imageUrl;
+        state.editImageUrl = result.imageUrl;
+        state.removeEditImage = false;
+        updateEditMediaRow();
+        showToast("已貼上剪貼簿圖片網址，按「儲存變更」即可套用");
+      } else {
+        revokeDraftPreview();
+        state.draftImageFile = null;
+        state.draftImagePreview = "";
+        state.draftImageUrl = result.imageUrl;
+        if (!state.composerMobileOpen) {
+          state.composerMobileOpen = true;
+          syncComposerMobileState();
+        }
+        updateComposerMediaRow();
+        syncComposerDraftBadge();
+        showToast("已貼上剪貼簿圖片網址，按「＋ 加入清單」即可儲存");
+      }
+      return;
+    }
+
+    if (result.status === "denied") {
+      showToast("未取得剪貼簿權限，請在瀏覽器提示中允許「貼上」，或改用「選擇圖片」", true);
+    } else if (result.status === "unsupported") {
+      showToast("此瀏覽器不支援直接讀取剪貼簿，請改用「選擇圖片」或外部瀏覽器開啟", true);
+    } else {
+      showToast("剪貼簿內沒有可讀取的圖片，請先拷貝圖片或截圖再試", true);
+    }
+  });
+}
+
+async function handleFetchFxRate() {
+  if (!guardOnline() || state.fetchingFxRate) return;
+  state.fetchingFxRate = true;
+  const btn = document.getElementById("btn-fetch-fx-rate");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "查詢中...";
+  }
+  try {
+    let twdRate = null;
+    try {
+      const res = await fetch("https://open.er-api.com/v6/latest/JPY");
+      if (res.ok) {
+        const json = await res.json();
+        const r = Number(json?.rates?.TWD);
+        if (Number.isFinite(r) && r > 0) twdRate = r;
+      }
+    } catch {
+      // Fallback below.
+    }
+    if (twdRate === null) {
+      const res2 = await fetch("https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/jpy.json");
+      if (res2.ok) {
+        const json2 = await res2.json();
+        const r2 = Number(json2?.jpy?.twd);
+        if (Number.isFinite(r2) && r2 > 0) twdRate = r2;
+      }
+    }
+    if (twdRate === null) throw new Error("無法取得即時匯率");
+
+    const rounded = twdRate.toFixed(3);
+    state.settingsDraftRate = rounded;
+    state.settingsDirty = true;
+    const input = document.getElementById("set-rate");
+    if (input) input.value = rounded;
+    showToast(`已帶入參考匯率 1 JPY ≈ ${rounded} TWD（請記得按儲存設定）`);
+  } catch (err) {
+    showToast(`取得匯率失敗：${err?.message || err}`, true);
+  } finally {
+    state.fetchingFxRate = false;
+    const b = document.getElementById("btn-fetch-fx-rate");
+    if (b) {
+      b.disabled = false;
+      b.textContent = "即時匯率";
+    }
+  }
+}
+
+async function consumePendingWebShare() {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (url.searchParams.get("shared") !== "1") return;
+  url.searchParams.delete("shared");
+  const cleanSearch = url.searchParams.toString();
+  window.history.replaceState(null, "", `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ""}${url.hash}`);
+
+  if (!("caches" in window)) return;
+  try {
+    const cache = await caches.open("jp-shop-share-tmp");
+    const metaRes = await cache.match("./__shared_meta__.json");
+    if (!metaRes) return;
+    const meta = await metaRes.json();
+    const imgRes = meta?.hasFile ? await cache.match("./__shared_image__") : null;
+    let sharedFile = null;
+    if (imgRes) {
+      const blob = await imgRes.blob();
+      if (blob && blob.size > 0) {
+        sharedFile = new File([blob], meta.fileName || `shared-${Date.now()}.png`, {
+          type: blob.type || "image/png",
+        });
+      }
+    }
+    await cache.delete("./__shared_meta__");
+    await cache.delete("./__shared_image__");
+
+    if (!state.session) return;
+    state.activeTab = "shopping";
+    state.composerMobileOpen = true;
+
+    const combinedText = [meta.title, meta.text, meta.url].filter(Boolean).join(" ").trim();
+    const { url: extractedUrl, titleHint } = extractShareTextAndUrl(combinedText);
+    const resolvedTitle = titleHint || String(meta.title || "").trim();
+
+    if (extractedUrl) {
+      state.draftUrl = extractedUrl;
+    }
+    if (resolvedTitle && !state.draftTitle.trim()) {
+      state.draftTitle = resolvedTitle;
+    }
+    if (sharedFile) {
+      revokeDraftPreview();
+      state.draftImageFile = sharedFile;
+      state.draftImagePreview = URL.createObjectURL(sharedFile);
+    }
+
+    renderMainShell();
+    if (extractedUrl) {
+      handleFetchUrlMeta(extractedUrl);
+    }
+    showToast(sharedFile ? "已帶入分享的圖片" : "已帶入分享的商品資訊");
+  } catch {
+    // Ignore malformed shared payload.
+  }
 }
 
 async function handleExportZip() {
@@ -1625,11 +1979,31 @@ function bindGlobalEventsOnce() {
       return;
     }
 
+    if (target.id === "btn-fab-add") {
+      state.composerMobileOpen = true;
+      syncComposerMobileState();
+      const composer = document.getElementById("shopping-composer");
+      composer?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setTimeout(() => document.getElementById("draft-title")?.focus(), 220);
+      return;
+    }
+
+    if (target.id === "btn-paste-draft-image") {
+      handleClipboardPasteButtonClick("draft");
+      return;
+    }
+
+    if (target.id === "btn-paste-edit-image") {
+      handleClipboardPasteButtonClick("edit");
+      return;
+    }
+
     if (target.id === "clear-draft-image") {
       revokeDraftPreview();
       state.draftImageFile = null;
       state.draftImagePreview = "";
       state.draftImageUrl = "";
+      state.autoFilledMeta.imageUrl = "";
       const fileEl = document.getElementById("draft-file");
       if (fileEl) fileEl.value = "";
       updateComposerMediaRow();
@@ -1647,6 +2021,32 @@ function bindGlobalEventsOnce() {
       return;
     }
 
+    if (target.id === "btn-toggle-shop-filters") {
+      state.shopFiltersMobileOpen = !state.shopFiltersMobileOpen;
+      syncShopMobileFilterUi();
+      return;
+    }
+
+    if (target.id === "btn-toggle-outlet-filters") {
+      state.outletFiltersMobileOpen = !state.outletFiltersMobileOpen;
+      syncOutletMobileFilterUi();
+      return;
+    }
+
+    if (target.dataset.shopQuickStatus) {
+      state.shopStatusFilter = target.dataset.shopQuickStatus;
+      const sel = document.getElementById("shop-status-filter");
+      if (sel) sel.value = state.shopStatusFilter;
+      updateShoppingResults();
+      return;
+    }
+
+    if (target.id === "btn-toggle-bought-section") {
+      setBoughtSectionCollapsed(!state.boughtSectionCollapsed);
+      updateShoppingResults();
+      return;
+    }
+
     if (target.id === "btn-reset-shop-filters") {
       resetShoppingFilters();
       return;
@@ -1654,6 +2054,16 @@ function bindGlobalEventsOnce() {
 
     if (target.id === "btn-reset-outlet-filters") {
       resetOutletFilters();
+      return;
+    }
+
+    if (target.id === "btn-reset-outlet-changes-filters") {
+      resetOutletChangesFilters();
+      return;
+    }
+
+    if (target.id === "btn-fetch-fx-rate") {
+      handleFetchFxRate();
       return;
     }
 
@@ -1742,13 +2152,39 @@ function bindGlobalEventsOnce() {
       revokeEditPreview();
       state.editImageFile = null;
       state.editImagePreview = "";
+      state.editImageUrl = "";
       state.removeEditImage = true;
       updateEditMediaRow();
       return;
     }
 
+    if (target.id === "btn-edit-delete-item" && state.editingItem) {
+      if (!state.editDeleteConfirmArmed) {
+        state.editDeleteConfirmArmed = true;
+        target.textContent = "再點一次確認刪除";
+        target.classList.remove("btn-danger");
+        target.classList.add("btn-danger-solid");
+        clearTimeout(editDeleteTimer);
+        editDeleteTimer = setTimeout(() => {
+          state.editDeleteConfirmArmed = false;
+          const delBtn = document.getElementById("btn-edit-delete-item");
+          if (delBtn) {
+            delBtn.textContent = "刪除商品";
+            delBtn.classList.remove("btn-danger-solid");
+            delBtn.classList.add("btn-danger");
+          }
+        }, 3500);
+        return;
+      }
+      clearTimeout(editDeleteTimer);
+      const targetId = state.editingItem.id;
+      const ok = await deleteShoppingItemById(targetId, { skipConfirm: true });
+      if (ok) closeEditModal();
+      return;
+    }
+
     const action = target.dataset.action;
-    if (action === "toggle-bought") {
+    if (action === "toggle-bought" || action === "lightbox-toggle-bought") {
       handleToggleBought(target.dataset.id);
       return;
     }
@@ -1761,7 +2197,7 @@ function bindGlobalEventsOnce() {
       return;
     }
     if (action === "delete-item") {
-      handleDeleteItem(target.dataset.id);
+      deleteShoppingItemById(target.dataset.id);
       return;
     }
     if (action === "edit-item") {
@@ -1776,6 +2212,29 @@ function bindGlobalEventsOnce() {
     }
     if (action === "add-outlet") {
       handleAddOutletToList(target.dataset.urlKey);
+      return;
+    }
+    if (action === "add-outlet-change") {
+      handleAddOutletChangeToList(target.dataset.changeId);
+      return;
+    }
+    if (action === "change-lightbox") {
+      const ch = state.outletChanges.find((c) => String(c.id) === String(target.dataset.changeId));
+      if (!ch) return;
+      const matched = getOutletProductByUrl(ch.url);
+      const priceText =
+        ch.old_price && ch.new_price
+          ? `${formatJpy(ch.old_price)} → ${formatJpy(ch.new_price)}`
+          : ch.new_price_str || formatJpy(ch.new_price) || "";
+      state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      state.lightbox = {
+        src: safeExternalUrl(ch.image_url || matched?.image_url),
+        title: `${ch.brand}｜${ch.name}`,
+        note: [priceText, ch.stock_status || matched?.stock_status].filter(Boolean).join(" · "),
+        url: ch.url || matched?.url,
+      };
+      renderModalRoot();
+      requestAnimationFrame(() => document.getElementById("close-lightbox")?.focus());
       return;
     }
     if (action === "outlet-lightbox") {
@@ -1851,7 +2310,11 @@ function bindGlobalEventsOnce() {
   });
 
   root.addEventListener("compositionstart", (e) => {
-    if (e.target.id === "shop-search" || e.target.id === "outlet-search") {
+    if (
+      e.target.id === "shop-search" ||
+      e.target.id === "outlet-search" ||
+      e.target.id === "outlet-changes-search"
+    ) {
       e.target.dataset.composing = "1";
     }
   });
@@ -1867,6 +2330,11 @@ function bindGlobalEventsOnce() {
       state.outletVisibleLimit = 60;
       clearTimeout(outletSearchTimer);
       updateOutletResults();
+    } else if (e.target.id === "outlet-changes-search") {
+      delete e.target.dataset.composing;
+      state.outletChangesSearch = e.target.value;
+      clearTimeout(outletChangesSearchTimer);
+      updateOutletChangesResults();
     }
   });
 
@@ -1875,6 +2343,7 @@ function bindGlobalEventsOnce() {
     if (el.id === "draft-title") {
       state.draftTitle = el.value;
       syncComposerDraftBadge();
+      updateComposerDupWarning();
     } else if (el.id === "draft-url") {
       const { url: extractedUrl, titleHint } = extractShareTextAndUrl(el.value);
       if (extractedUrl && extractedUrl !== el.value.trim()) {
@@ -1892,6 +2361,7 @@ function bindGlobalEventsOnce() {
       state.draftUrl = el.value;
       syncComposerDraftBadge();
       syncDraftRefetchBtn();
+      updateComposerDupWarning();
       clearTimeout(urlMetaTimer);
       const clean = safeExternalUrl(state.draftUrl);
       if (clean) {
@@ -1926,6 +2396,11 @@ function bindGlobalEventsOnce() {
       state.outletVisibleLimit = 60;
       clearTimeout(outletSearchTimer);
       outletSearchTimer = setTimeout(() => updateOutletResults(), 160);
+    } else if (el.id === "outlet-changes-search") {
+      if (el.dataset.composing === "1" || e.isComposing) return;
+      state.outletChangesSearch = el.value;
+      clearTimeout(outletChangesSearchTimer);
+      outletChangesSearchTimer = setTimeout(() => updateOutletChangesResults(), 160);
     } else if (el.id === "set-rate") {
       state.settingsDraftRate = el.value;
       state.settingsDirty = true;
@@ -1954,19 +2429,11 @@ function bindGlobalEventsOnce() {
     if (el.id === "draft-file") {
       const file = el.files?.[0];
       if (!file) return;
-      revokeDraftPreview();
-      state.draftImageFile = file;
-      state.draftImagePreview = URL.createObjectURL(file);
-      updateComposerMediaRow();
-      syncComposerDraftBadge();
+      applyDraftImageFile(file);
     } else if (el.id === "edit-file") {
       const file = el.files?.[0];
       if (!file) return;
-      revokeEditPreview();
-      state.editImageFile = file;
-      state.editImagePreview = URL.createObjectURL(file);
-      state.removeEditImage = false;
-      updateEditMediaRow();
+      applyEditImageFile(file);
     } else if (el.id === "input-import-zip") {
       const file = el.files?.[0];
       el.value = "";
@@ -2002,10 +2469,20 @@ function bindGlobalEventsOnce() {
       state.outletSort = el.value;
       state.outletVisibleLimit = 60;
       updateOutletResults();
-    } else if (el.id === "outlet-in-stock") {
+    } else if (el.id === "outlet-in-stock" || el.id === "outlet-in-stock-mobile") {
       state.outletOnlyInStock = el.checked;
       state.outletVisibleLimit = 60;
+      const other = document.getElementById(
+        el.id === "outlet-in-stock" ? "outlet-in-stock-mobile" : "outlet-in-stock"
+      );
+      if (other) other.checked = el.checked;
       updateOutletResults();
+    } else if (el.id === "outlet-changes-type") {
+      state.outletChangesType = el.value;
+      updateOutletChangesResults();
+    } else if (el.id === "outlet-changes-brand") {
+      state.outletChangesBrand = el.value;
+      updateOutletChangesResults();
     } else if (el.id === "outlet-default-owner") {
       state.draftOwner = el.value;
       saveDefaultOwner(state.session?.user?.id, state.draftOwner);
@@ -2028,10 +2505,46 @@ function bindGlobalEventsOnce() {
     (e) => {
       if (e.target.id === "composer-extra") {
         state.draftExtraOpen = Boolean(e.target.open);
+      } else if (e.target.id === "owner-breakdown-details") {
+        state.ownerBreakdownOpen = Boolean(e.target.open);
       }
     },
     true
   );
+
+  const findDropZone = (target) => {
+    if (!(target instanceof Element)) return null;
+    return target.closest("#edit-modal-card, #shopping-composer");
+  };
+
+  root.addEventListener("dragover", (e) => {
+    const zone = findDropZone(e.target);
+    if (!zone) return;
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    zone.classList.add("is-dragover");
+  });
+
+  root.addEventListener("dragleave", (e) => {
+    const zone = findDropZone(e.target);
+    if (!zone) return;
+    if (e.relatedTarget instanceof Node && zone.contains(e.relatedTarget)) return;
+    zone.classList.remove("is-dragover");
+  });
+
+  root.addEventListener("drop", (e) => {
+    const zone = findDropZone(e.target);
+    if (!zone) return;
+    zone.classList.remove("is-dragover");
+    const imgFile = extractDroppedImage(e);
+    if (!imgFile) return;
+    e.preventDefault();
+    if (zone.id === "edit-modal-card" && state.editingItem) {
+      applyEditImageFile(imgFile, "已拖曳替換圖片，按「儲存變更」即可套用");
+    } else if (zone.id === "shopping-composer") {
+      applyDraftImageFile(imgFile, "已拖曳加入圖片，按「＋ 加入清單」即可儲存");
+    }
+  });
 
   root.addEventListener(
     "error",
@@ -2063,26 +2576,12 @@ window.addEventListener("paste", (e) => {
   if (!imgFile) return;
 
   if (state.editingItem) {
-    revokeEditPreview();
-    state.editImageFile = imgFile;
-    state.editImagePreview = URL.createObjectURL(imgFile);
-    state.removeEditImage = false;
-    showToast("已貼上剪貼簿圖片，按「儲存變更」即可套用");
-    updateEditMediaRow();
+    applyEditImageFile(imgFile, "已貼上剪貼簿圖片，按「儲存變更」即可套用");
     return;
   }
 
   if (state.activeTab !== "shopping") return;
-  revokeDraftPreview();
-  state.draftImageFile = imgFile;
-  state.draftImagePreview = URL.createObjectURL(imgFile);
-  if (!state.composerMobileOpen) {
-    state.composerMobileOpen = true;
-    syncComposerMobileState();
-  }
-  showToast("已貼上剪貼簿圖片，按「＋ 加入清單」即可儲存");
-  updateComposerMediaRow();
-  syncComposerDraftBadge();
+  applyDraftImageFile(imgFile, "已貼上剪貼簿圖片，按「＋ 加入清單」即可儲存");
 });
 
 window.addEventListener("online", () => {
@@ -2136,15 +2635,19 @@ async function bootstrap() {
   }
   state.loading = false;
   render();
+  if (state.session) {
+    await consumePendingWebShare();
+  }
 
   supabase.auth.onAuthStateChange((_event, session) => {
     const prevId = state.session?.user?.id || null;
     const nextId = session?.user?.id || null;
     state.session = session;
     if (nextId && nextId !== prevId) {
-      loadAllData().then(() => {
+      loadAllData().then(async () => {
         setupRealtime();
         render();
+        await consumePendingWebShare();
       });
     } else if (!nextId && prevId) {
       teardownRealtime();
