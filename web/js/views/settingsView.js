@@ -143,6 +143,10 @@ export function renderSettingsTab() {
         <h2>帳號與裝置狀態</h2>
         <p class="help-text">目前登入帳號：<strong>${escapeHtml(email || "已登入")}</strong></p>
         <p class="help-text">「＋清單歸屬」預設對象會儲存在這台裝置上，不會干擾其他旅伴的預設選項。</p>
+        <label class="backup-option-check" for="set-privacy-auto-hide" style="margin-top:10px;">
+          <input id="set-privacy-auto-hide" type="checkbox" ${state.privacyAutoHide ? "checked" : ""} />
+          <span>防窺模式：開啟或離開超過 2 分鐘回來時，自動隱藏「🔒 僅自己可見」項目</span>
+        </label>
         <div class="backup-actions">
           <button type="button" class="btn btn-danger" data-action="logout">登出此帳號</button>
         </div>

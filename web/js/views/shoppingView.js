@@ -8,6 +8,7 @@ import {
   getFilteredShoppingItems,
   getItemImageSrc,
   getOwnerBreakdownSummary,
+  getVisibleShoppingItems,
   hasActiveShoppingFilter,
   state,
 } from "../state.js";
@@ -17,8 +18,9 @@ const TAX_FREE_THRESHOLD_JPY = 5500;
 
 export function renderShoppingSummaryHtml() {
   const jpyRate = state.settings.jpy_rate;
-  const pendingAll = state.items.filter((i) => !i.is_bought);
-  const boughtAll = state.items.filter((i) => i.is_bought);
+  const visibleItems = getVisibleShoppingItems();
+  const pendingAll = visibleItems.filter((i) => !i.is_bought);
+  const boughtAll = visibleItems.filter((i) => i.is_bought);
   const pendingJpy = pendingAll.reduce(
     (sum, i) => sum + (Number(i.price_jpy) || 0) * (Number(i.quantity) || 1),
     0
@@ -29,10 +31,17 @@ export function renderShoppingSummaryHtml() {
   );
   const privateCount = state.items.filter((i) => Boolean(i.is_private)).length;
 
+  let privacyHtml = "";
+  if (privateCount > 0) {
+    privacyHtml = state.privateRevealed
+      ? `<span class="summary-private-note">含 <strong>${privateCount}</strong> 件 🔒 私密</span><button type="button" id="btn-toggle-private-reveal" class="privacy-reveal-btn is-revealed" title="立即隱藏私密項目">👁️ 隱藏私密</button>`
+      : `<button type="button" id="btn-toggle-private-reveal" class="privacy-reveal-btn" title="點擊暫時顯示僅自己可見項目">🙈 防窺隱藏中（顯示）</button>`;
+  }
+
   return `
     <span>待買 <strong>${pendingAll.length}</strong> 件（${formatJpy(pendingJpy)} / ${formatTwd(pendingJpy, jpyRate)}）</span>
     <span>已買 <strong>${boughtAll.length}</strong> 件（${formatJpy(boughtJpy)} / ${formatTwd(boughtJpy, jpyRate)}）</span>
-    ${privateCount > 0 ? `<span class="summary-private-note">含 <strong>${privateCount}</strong> 件 🔒 私密</span>` : ""}
+    ${privacyHtml}
   `;
 }
 
@@ -194,7 +203,7 @@ export function renderShoppingResultsHtml(filtered) {
   const jpyRate = state.settings.jpy_rate;
   const pendingFiltered = filtered.filter((i) => !i.is_bought);
   const boughtFiltered = filtered.filter((i) => i.is_bought);
-  const showFilterSubtotal = hasActiveShoppingFilter() && state.items.length > 0;
+  const showFilterSubtotal = hasActiveShoppingFilter() && getVisibleShoppingItems().length > 0;
 
   let subtotalBar = "";
   if (showFilterSubtotal) {
@@ -216,6 +225,13 @@ export function renderShoppingResultsHtml(filtered) {
   }
 
   if (filtered.length === 0) {
+    if (
+      state.shopVisibilityFilter === "private" &&
+      !state.privateRevealed &&
+      state.items.some((i) => i.is_private)
+    ) {
+      return `${subtotalBar}<div class="empty-state"><p style="margin:0 0 12px;">「🔒 僅自己可見」項目目前為防窺隱藏狀態。</p><button type="button" class="btn btn-primary" id="btn-reveal-private-empty">顯示僅自己可見項目</button></div>`;
+    }
     return `${subtotalBar}<div class="empty-state">目前沒有符合條件的商品，從上方「隨手記一筆」或「Outlet 追蹤」新增吧！</div>`;
   }
 

@@ -31,6 +31,7 @@ import {
   saveDefaultOwner,
   saveOfflineCache,
   setBoughtSectionCollapsed,
+  setPrivacyAutoHide,
   sortShoppingItemsList,
   state,
   syncSettingsDraftFromState,
@@ -76,6 +77,7 @@ let outletChangesSearchTimer = null;
 let realtimeChannel = null;
 let realtimeRefreshTimer = null;
 let editDeleteTimer = null;
+let lastHiddenAt = 0;
 let eventsBound = false;
 
 async function resolveItemImages(items) {
@@ -726,7 +728,11 @@ async function handleSaveDraft(e) {
     updateShoppingSummary();
     updateShoppingFilterSelects();
     updateShoppingResults();
-    showToast(isPrivate ? "已加入購物清單（🔒 僅自己可見）" : "已加入購物清單");
+    if (isPrivate && !state.privateRevealed) {
+      showToast("已加入購物清單（🔒 目前為防窺隱藏狀態，點「防窺隱藏中」即可查看）");
+    } else {
+      showToast(isPrivate ? "已加入購物清單（🔒 僅自己可見）" : "已加入購物清單");
+    }
   } catch (err) {
     if (uploadedPath) {
       await supabase.storage.from(STORAGE_BUCKET).remove([uploadedPath]).catch(() => {});
@@ -1025,7 +1031,11 @@ async function handleSaveEdit(e) {
     updateShoppingSummary();
     updateShoppingFilterSelects();
     updateShoppingResults();
-    showToast("已儲存修改");
+    if (nextPrivate && !prevPrivate && !state.privateRevealed) {
+      showToast("已設為「🔒 僅自己可見」並進入防窺隱藏");
+    } else {
+      showToast("已儲存修改");
+    }
   } catch (err) {
     if (newlyUploadedPath) {
       await supabase.storage.from(STORAGE_BUCKET).remove([newlyUploadedPath]).catch(() => {});
@@ -1089,7 +1099,11 @@ async function insertOutletItemToShoppingList({
     state.items = sortShoppingItemsList([data, ...state.items]);
     saveOfflineCache(state.session.user.id);
     const notes = [ownerName, isPrivate ? "🔒 僅自己" : ""].filter(Boolean).join("・");
-    showToast(`已將「${name}」加入購物清單${notes ? `（${notes}）` : ""}`);
+    if (isPrivate && !state.privateRevealed) {
+      showToast(`已將「${name}」加入購物清單（🔒 防窺隱藏中）`);
+    } else {
+      showToast(`已將「${name}」加入購物清單${notes ? `（${notes}）` : ""}`);
+    }
   } catch (err) {
     showToast(`加入失敗：${formatPrivacyDbError(err)}`, true);
   } finally {
@@ -1426,6 +1440,23 @@ function render() {
   `;
   syncModalBodyLock();
   bindGlobalEventsOnce();
+}
+
+function togglePrivateReveal(forceVal = null) {
+  const next = typeof forceVal === "boolean" ? forceVal : !state.privateRevealed;
+  state.privateRevealed = next;
+  if (!next) {
+    if (state.lightbox?.isPrivate) closeLightboxModal();
+    if (state.editingItem?.is_private) closeEditModal();
+  }
+  if (state.activeTab === "shopping") {
+    updateShoppingSummary();
+    updateShoppingFilterSelects();
+    updateShoppingResults();
+    updateComposerDupWarning();
+  } else if (state.activeTab === "outlet") {
+    updateOutletResults();
+  }
 }
 
 function updateShoppingSummary() {
@@ -2137,6 +2168,16 @@ function bindGlobalEventsOnce() {
       return;
     }
 
+    if (target.id === "btn-toggle-private-reveal") {
+      togglePrivateReveal();
+      return;
+    }
+
+    if (target.id === "btn-reveal-private-empty") {
+      togglePrivateReveal(true);
+      return;
+    }
+
     if (target.id === "btn-reset-shop-filters") {
       resetShoppingFilters();
       return;
@@ -2542,6 +2583,12 @@ function bindGlobalEventsOnce() {
       state.outletAddPrivate = el.checked;
     } else if (el.id === "export-include-private") {
       state.exportIncludePrivate = el.checked;
+    } else if (el.id === "set-privacy-auto-hide") {
+      setPrivacyAutoHide(el.checked);
+      if (!el.checked && !state.privateRevealed) {
+        togglePrivateReveal(true);
+      }
+      showToast(el.checked ? "已啟用防窺模式（重開／離開逾 2 分鐘自動隱藏）" : "已關閉自動防窺隱藏");
     } else if (el.id === "shop-cat-filter") {
       state.shopCategoryFilter = el.value;
       updateShoppingResults();
@@ -2700,7 +2747,23 @@ window.addEventListener("offline", () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible" || !state.session || state.isOffline) return;
+  if (document.visibilityState === "hidden") {
+    lastHiddenAt = Date.now();
+    return;
+  }
+  if (document.visibilityState !== "visible" || !state.session) return;
+
+  if (
+    state.privacyAutoHide &&
+    state.privateRevealed &&
+    lastHiddenAt > 0 &&
+    Date.now() - lastHiddenAt >= 2 * 60_000
+  ) {
+    togglePrivateReveal(false);
+  }
+  lastHiddenAt = 0;
+
+  if (state.isOffline) return;
   const stale = Date.now() - state.lastSyncAt > 30_000;
   const hasExpiredImg = state.items.some((i) => i.image_path && !getCachedSignedImageUrl(i.image_path));
   if (stale || hasExpiredImg) {

@@ -23,6 +23,7 @@ export function applyTheme(theme) {
 }
 
 const BOUGHT_COLLAPSED_KEY = "jp_shop_bought_collapsed_v1";
+const PRIVACY_AUTO_HIDE_KEY = "jp_shop_privacy_auto_hide_v1";
 
 function getInitialBoughtCollapsed() {
   try {
@@ -40,6 +41,25 @@ export function setBoughtSectionCollapsed(collapsed) {
     // Ignore storage errors.
   }
 }
+
+function getInitialPrivacyAutoHide() {
+  try {
+    return localStorage.getItem(PRIVACY_AUTO_HIDE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function setPrivacyAutoHide(enabled) {
+  state.privacyAutoHide = Boolean(enabled);
+  try {
+    localStorage.setItem(PRIVACY_AUTO_HIDE_KEY, state.privacyAutoHide ? "1" : "0");
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+const initialPrivacyAutoHide = getInitialPrivacyAutoHide();
 
 export const state = {
   loading: true,
@@ -79,6 +99,8 @@ export const state = {
   shopFiltersMobileOpen: false,
   boughtSectionCollapsed: getInitialBoughtCollapsed(),
   ownerBreakdownOpen: false,
+  privacyAutoHide: initialPrivacyAutoHide,
+  privateRevealed: !initialPrivacyAutoHide,
   inFlightItemIds: new Set(),
 
   // Connectivity / offline cache
@@ -264,6 +286,7 @@ export function resetSessionState() {
   state.draftTrip = "";
   state.outletAddPrivate = false;
   state.shopVisibilityFilter = "all";
+  state.privateRevealed = !state.privacyAutoHide;
   state.settingsDirty = false;
   state.lastSyncAt = 0;
   state.lastOutletSyncAt = 0;
@@ -277,16 +300,20 @@ export function getItemImageSrc(item) {
   return safeExternalUrl(item?.image_url);
 }
 
+export function getVisibleShoppingItems() {
+  return state.privateRevealed ? state.items : state.items.filter((i) => !i.is_private);
+}
+
 export function getAllCategories() {
-  return [...new Set([...state.settings.categories, ...state.items.map((i) => i.category).filter(Boolean)])];
+  return [...new Set([...state.settings.categories, ...getVisibleShoppingItems().map((i) => i.category).filter(Boolean)])];
 }
 
 export function getAllOwners() {
-  return [...new Set([...state.settings.owners, ...state.items.map((i) => i.owner_name).filter(Boolean)])];
+  return [...new Set([...state.settings.owners, ...getVisibleShoppingItems().map((i) => i.owner_name).filter(Boolean)])];
 }
 
 export function getAllTrips() {
-  return [...new Set([state.settings.active_trip, ...state.items.map((i) => i.trip_name).filter(Boolean)])];
+  return [...new Set([state.settings.active_trip, ...getVisibleShoppingItems().map((i) => i.trip_name).filter(Boolean)])];
 }
 
 export function canEditItemPrivacy(item) {
@@ -329,7 +356,7 @@ export function getOwnerBreakdownSummary() {
     });
   }
 
-  for (const item of state.items) {
+  for (const item of getVisibleShoppingItems()) {
     const key = String(item.owner_name || "").trim();
     if (!map.has(key)) {
       map.set(key, {
@@ -361,7 +388,7 @@ export function findSimilarShoppingItems({ title = "", productUrl = "", excludeI
   if (!cleanUrlKey && normTitle.length < 2) return [];
 
   const matches = [];
-  for (const item of state.items) {
+  for (const item of getVisibleShoppingItems()) {
     if (excludeId && item.id === excludeId) continue;
     const itemUrlKey = canonicalizeProductUrl(item.product_url);
     const urlHit = Boolean(cleanUrlKey && itemUrlKey && cleanUrlKey === itemUrlKey);
@@ -406,7 +433,7 @@ export function sortShoppingItemsList(items) {
 
 export function getFilteredShoppingItems() {
   const kw = state.shopSearch.trim().toLowerCase();
-  const filtered = state.items.filter((item) => {
+  const filtered = getVisibleShoppingItems().filter((item) => {
     if (state.shopStatusFilter === "pending" && item.is_bought) return false;
     if (state.shopStatusFilter === "bought" && !item.is_bought) return false;
     if (state.shopVisibilityFilter === "shared" && item.is_private) return false;
@@ -576,7 +603,7 @@ export function hasActiveOutletChangesFilter() {
 
 export function getAddedOutletUrlSet() {
   const set = new Set();
-  for (const item of state.items) {
+  for (const item of getVisibleShoppingItems()) {
     const key = canonicalizeProductUrl(item.product_url);
     if (key) set.add(key);
   }
