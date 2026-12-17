@@ -118,6 +118,10 @@ export function renderSettingsTab() {
           回國後若想暫停或刪除 Supabase 專案以釋出免費額度，可先匯出完整 ZIP（含所有上傳圖片與清單 JSON），下次出國重建資料庫後一鍵匯入即可。
         </p>
         <div class="backup-actions">
+          <label class="backup-option-check" for="export-include-private">
+            <input id="export-include-private" type="checkbox" ${state.exportIncludePrivate ? "checked" : ""} />
+            <span>匯出時包含「🔒 僅自己可見」項目（傳給旅伴前可取消勾選）</span>
+          </label>
           <button type="button" id="btn-export-zip" class="btn btn-primary" ${state.backupBusy ? "disabled" : ""}>
             ${escapeHtml(exportLabel)}
           </button>

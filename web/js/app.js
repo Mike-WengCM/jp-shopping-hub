@@ -9,6 +9,7 @@ import {
 import {
   applyLoadedSettings,
   applyTheme,
+  canEditItemPrivacy,
   countActiveOutletSecondaryFilters,
   countActiveShoppingSecondaryFilters,
   getAllCategories,
@@ -259,8 +260,10 @@ function scheduleRealtimeRefresh() {
 
 async function applyRealtimeItemChange(payload) {
   const evt = payload?.eventType;
+  const currentUserId = state.session?.user?.id || "";
   if (evt === "INSERT" && payload.new?.id) {
     const incoming = payload.new;
+    if (incoming.is_private && incoming.created_by !== currentUserId) return;
     if (state.items.some((i) => i.id === incoming.id)) return;
     if (incoming.image_path && !getCachedSignedImageUrl(incoming.image_path)) {
       await getSignedImageUrl(incoming.image_path);
@@ -268,13 +271,17 @@ async function applyRealtimeItemChange(payload) {
     state.items = sortShoppingItemsList([incoming, ...state.items]);
   } else if (evt === "UPDATE" && payload.new?.id) {
     const updated = payload.new;
-    if (updated.image_path && !getCachedSignedImageUrl(updated.image_path)) {
-      await getSignedImageUrl(updated.image_path);
+    if (updated.is_private && updated.created_by !== currentUserId) {
+      state.items = state.items.filter((i) => i.id !== updated.id);
+    } else {
+      if (updated.image_path && !getCachedSignedImageUrl(updated.image_path)) {
+        await getSignedImageUrl(updated.image_path);
+      }
+      const exists = state.items.some((i) => i.id === updated.id);
+      state.items = sortShoppingItemsList(
+        exists ? state.items.map((i) => (i.id === updated.id ? updated : i)) : [updated, ...state.items]
+      );
     }
-    const exists = state.items.some((i) => i.id === updated.id);
-    state.items = sortShoppingItemsList(
-      exists ? state.items.map((i) => (i.id === updated.id ? updated : i)) : [updated, ...state.items]
-    );
   } else if (evt === "DELETE" && payload.old?.id) {
     const oldId = payload.old.id;
     state.items = state.items.filter((i) => i.id !== oldId);
@@ -352,18 +359,60 @@ function teardownRealtime() {
   }
 }
 
-async function uploadCompressedImage(file) {
+function formatPrivacyDbError(err) {
+  const msg = String(err?.message || err || "");
+  if (msg.includes("is_private") || msg.includes("schema cache")) {
+    return "資料庫尚未新增 is_private 欄位，請先至 Supabase SQL Editor 執行最新 schema.sql";
+  }
+  return msg;
+}
+
+async function uploadCompressedImage(file, { isPrivate = false } = {}) {
   const supabase = getSupabase();
   const userId = state.session?.user?.id;
   if (!supabase || !userId) throw new Error("尚未登入");
   const { blob, ext, contentType } = await compressImageFile(file);
-  const path = `${userId}/${crypto.randomUUID()}.${ext}`;
+  const prefix = isPrivate ? `private/${userId}` : userId;
+  const path = `${prefix}/${crypto.randomUUID()}.${ext}`;
   const { error } = await supabase.storage
     .from(STORAGE_BUCKET)
     .upload(path, blob, { contentType, upsert: false });
   if (error) throw error;
   await getSignedImageUrl(path);
   return path;
+}
+
+async function moveStorageImageForPrivacy(currentPath, targetIsPrivate) {
+  const supabase = getSupabase();
+  const userId = state.session?.user?.id;
+  if (!supabase || !userId || !currentPath) return currentPath;
+  const currentlyPrivate = currentPath.startsWith("private/");
+  if (currentlyPrivate === Boolean(targetIsPrivate)) return currentPath;
+
+  const fileName = currentPath.split("/").pop();
+  if (!fileName) return currentPath;
+  const nextPath = targetIsPrivate ? `private/${userId}/${fileName}` : `${userId}/${fileName}`;
+
+  const { error: moveErr } = await supabase.storage
+    .from(STORAGE_BUCKET)
+    .move(currentPath, nextPath);
+  if (!moveErr) {
+    await getSignedImageUrl(nextPath);
+    return nextPath;
+  }
+
+  // Fallback: copy via download + upload + remove if move fails.
+  const { data: blob, error: dlErr } = await supabase.storage
+    .from(STORAGE_BUCKET)
+    .download(currentPath);
+  if (dlErr || !blob) throw moveErr || dlErr;
+  const { error: upErr } = await supabase.storage
+    .from(STORAGE_BUCKET)
+    .upload(nextPath, blob, { contentType: blob.type || "image/webp", upsert: false });
+  if (upErr) throw upErr;
+  await supabase.storage.from(STORAGE_BUCKET).remove([currentPath]).catch(() => {});
+  await getSignedImageUrl(nextPath);
+  return nextPath;
 }
 
 function guardOnline() {
@@ -624,10 +673,13 @@ async function handleSaveDraft(e) {
   state.savingDraft = true;
   syncDraftSubmitBtn();
 
+  let uploadedPath = "";
   try {
+    const isPrivate = Boolean(state.draftPrivate);
     let imagePath = "";
     if (state.draftImageFile) {
-      imagePath = await uploadCompressedImage(state.draftImageFile);
+      imagePath = await uploadCompressedImage(state.draftImageFile, { isPrivate });
+      uploadedPath = imagePath;
     }
 
     const parsedPrice = Number(state.draftPriceJpy);
@@ -651,6 +703,9 @@ async function handleSaveDraft(e) {
       is_bought: false,
       created_by: state.session.user.id,
     };
+    if (isPrivate) {
+      payload.is_private = true;
+    }
 
     const { data, error } = await supabase
       .from("jp_shopping_items")
@@ -671,9 +726,12 @@ async function handleSaveDraft(e) {
     updateShoppingSummary();
     updateShoppingFilterSelects();
     updateShoppingResults();
-    showToast("已加入購物清單");
+    showToast(isPrivate ? "已加入購物清單（🔒 僅自己可見）" : "已加入購物清單");
   } catch (err) {
-    showToast(`新增失敗：${err.message || err}`, true);
+    if (uploadedPath) {
+      await supabase.storage.from(STORAGE_BUCKET).remove([uploadedPath]).catch(() => {});
+    }
+    showToast(`新增失敗：${formatPrivacyDbError(err)}`, true);
   } finally {
     state.savingDraft = false;
     syncDraftSubmitBtn();
@@ -811,6 +869,7 @@ async function openEditModal(item) {
     quantity: String(item.quantity || 1),
     trip_name: item.trip_name || "",
     note: item.note || "",
+    is_private: Boolean(item.is_private),
   };
   state.editImageFile = null;
   state.editImagePreview = await ensureItemImageFresh(item);
@@ -850,6 +909,7 @@ async function openItemLightbox(item) {
     id: item.id,
     isShoppingItem: true,
     isBought: Boolean(item.is_bought),
+    isPrivate: Boolean(item.is_private),
     priceJpy: typeof item.price_jpy === "number" ? item.price_jpy : null,
     qty: Math.max(1, Number(item.quantity) || 1),
     category: item.category || "",
@@ -887,7 +947,12 @@ async function handleSaveEdit(e) {
     submitBtn.textContent = "儲存中...";
   }
 
+  const prevPrivate = Boolean(editing.is_private);
+  const nextPrivate = canEditItemPrivacy(editing) ? Boolean(draft.is_private) : prevPrivate;
+
   let newlyUploadedPath = "";
+  let movedFromPath = "";
+  let movedToPath = "";
   try {
     let nextImagePath = editing.image_path || "";
     let nextImageUrl = editing.image_url || "";
@@ -898,7 +963,7 @@ async function handleSaveEdit(e) {
       nextImagePath = "";
       nextImageUrl = "";
     } else if (state.editImageFile) {
-      newlyUploadedPath = await uploadCompressedImage(state.editImageFile);
+      newlyUploadedPath = await uploadCompressedImage(state.editImageFile, { isPrivate: nextPrivate });
       if (nextImagePath) oldPathToDelete = nextImagePath;
       nextImagePath = newlyUploadedPath;
       nextImageUrl = "";
@@ -906,6 +971,10 @@ async function handleSaveEdit(e) {
       if (nextImagePath) oldPathToDelete = nextImagePath;
       nextImagePath = "";
       nextImageUrl = state.editImageUrl;
+    } else if (nextImagePath && nextPrivate !== prevPrivate) {
+      movedFromPath = nextImagePath;
+      movedToPath = await moveStorageImageForPrivacy(nextImagePath, nextPrivate);
+      nextImagePath = movedToPath;
     }
 
     const title = String(draft.title || "").trim() || "未命名商品";
@@ -934,6 +1003,9 @@ async function handleSaveEdit(e) {
       image_path: nextImagePath,
       image_url: nextImageUrl,
     };
+    if (nextPrivate !== prevPrivate) {
+      updates.is_private = nextPrivate;
+    }
 
     const { data, error } = await supabase
       .from("jp_shopping_items")
@@ -958,7 +1030,10 @@ async function handleSaveEdit(e) {
     if (newlyUploadedPath) {
       await supabase.storage.from(STORAGE_BUCKET).remove([newlyUploadedPath]).catch(() => {});
     }
-    showToast(`儲存失敗：${err.message || err}`, true);
+    if (movedFromPath && movedToPath && movedFromPath !== movedToPath) {
+      await moveStorageImageForPrivacy(movedToPath, prevPrivate).catch(() => {});
+    }
+    showToast(`儲存失敗：${formatPrivacyDbError(err)}`, true);
   } finally {
     state.savingEdit = false;
     const btn = document.getElementById("btn-save-edit");
@@ -987,6 +1062,7 @@ async function insertOutletItemToShoppingList({
   onDone();
   try {
     const ownerName = state.draftOwner || state.settings.owners[0] || "";
+    const isPrivate = Boolean(state.outletAddPrivate);
     const payload = {
       trip_name: state.settings.active_trip || "2026 日本行",
       title: `${brand}｜${name}`,
@@ -1001,6 +1077,9 @@ async function insertOutletItemToShoppingList({
       is_bought: false,
       created_by: state.session.user.id,
     };
+    if (isPrivate) {
+      payload.is_private = true;
+    }
     const { data, error } = await supabase
       .from("jp_shopping_items")
       .insert(payload)
@@ -1009,10 +1088,10 @@ async function insertOutletItemToShoppingList({
     if (error) throw error;
     state.items = sortShoppingItemsList([data, ...state.items]);
     saveOfflineCache(state.session.user.id);
-    const ownerNote = ownerName ? `（${ownerName}）` : "";
-    showToast(`已將「${name}」加入購物清單${ownerNote}`);
+    const notes = [ownerName, isPrivate ? "🔒 僅自己" : ""].filter(Boolean).join("・");
+    showToast(`已將「${name}」加入購物清單${notes ? `（${notes}）` : ""}`);
   } catch (err) {
-    showToast(`加入失敗：${err.message || err}`, true);
+    showToast(`加入失敗：${formatPrivacyDbError(err)}`, true);
   } finally {
     state.addingOutletUrl = "";
     onDone();
@@ -1364,6 +1443,7 @@ function updateComposerDupWarning() {
 function syncFilterSelectActiveStates() {
   const pairs = [
     ["shop-status-filter", state.shopStatusFilter !== "all"],
+    ["shop-visibility-filter", state.shopVisibilityFilter !== "all"],
     ["shop-cat-filter", state.shopCategoryFilter !== "all"],
     ["shop-owner-filter", state.shopOwnerFilter !== "all"],
     ["shop-trip-filter", state.shopTripFilter !== "all"],
@@ -1458,6 +1538,7 @@ function updateResetShopFiltersBtn() {
 function resetShoppingFilters() {
   state.shopSearch = "";
   state.shopStatusFilter = "all";
+  state.shopVisibilityFilter = "all";
   state.shopCategoryFilter = "all";
   state.shopOwnerFilter = "all";
   state.shopTripFilter = "all";
@@ -1466,6 +1547,7 @@ function resetShoppingFilters() {
   const map = {
     "shop-search": "",
     "shop-status-filter": "all",
+    "shop-visibility-filter": "all",
     "shop-cat-filter": "all",
     "shop-owner-filter": "all",
     "shop-trip-filter": "all",
@@ -1654,6 +1736,8 @@ function clearComposerInputsDom() {
   if (qtyEl) qtyEl.value = "1";
   const fileEl = document.getElementById("draft-file");
   if (fileEl) fileEl.value = "";
+  const privateEl = document.getElementById("draft-private");
+  if (privateEl) privateEl.checked = false;
 }
 
 function updateEditMediaRow() {
@@ -1860,11 +1944,17 @@ async function handleExportZip() {
   state.backupStatusText = "準備匯出...";
   renderMainShell();
   try {
-    const count = await exportBackupZip(supabase, state.items, state.settings, ({ done, total }) => {
-      state.backupStatusText = `匯出中 (${done}/${total})...`;
-      const btn = document.getElementById("btn-export-zip");
-      if (btn) btn.textContent = state.backupStatusText;
-    });
+    const count = await exportBackupZip(
+      supabase,
+      state.items,
+      state.settings,
+      ({ done, total }) => {
+        state.backupStatusText = `匯出中 (${done}/${total})...`;
+        const btn = document.getElementById("btn-export-zip");
+        if (btn) btn.textContent = state.backupStatusText;
+      },
+      { includePrivate: state.exportIncludePrivate }
+    );
     showToast(`已匯出 ${count} 筆商品與圖片至 ZIP 備份檔`);
   } catch (err) {
     showToast(`匯出失敗：${err.message || err}`, true);
@@ -2133,7 +2223,9 @@ function bindGlobalEventsOnce() {
     }
 
     if (target.id === "btn-export-csv") {
-      exportShoppingCsv(state.items, Number(state.settings.jpy_rate) || 0.215);
+      exportShoppingCsv(state.items, Number(state.settings.jpy_rate) || 0.215, {
+        includePrivate: state.exportIncludePrivate,
+      });
       showToast("已下載 CSV 檔案");
       return;
     }
@@ -2414,7 +2506,7 @@ function bindGlobalEventsOnce() {
       state.settingsCategoryInput = el.value;
       state.settingsDirty = true;
     } else if (el.closest("#edit-form") && state.editingDraft && el.name) {
-      state.editingDraft[el.name] = el.value;
+      state.editingDraft[el.name] = el.type === "checkbox" ? el.checked : el.value;
       if (el.name === "product_url") syncEditFetchBtn();
       if (el.name === "owner_name") {
         document.querySelectorAll("[data-edit-pick-owner]").forEach((btn) => {
@@ -2441,6 +2533,15 @@ function bindGlobalEventsOnce() {
     } else if (el.id === "shop-status-filter") {
       state.shopStatusFilter = el.value;
       updateShoppingResults();
+    } else if (el.id === "shop-visibility-filter") {
+      state.shopVisibilityFilter = el.value;
+      updateShoppingResults();
+    } else if (el.id === "draft-private") {
+      state.draftPrivate = el.checked;
+    } else if (el.id === "outlet-add-private") {
+      state.outletAddPrivate = el.checked;
+    } else if (el.id === "export-include-private") {
+      state.exportIncludePrivate = el.checked;
     } else if (el.id === "shop-cat-filter") {
       state.shopCategoryFilter = el.value;
       updateShoppingResults();
@@ -2489,7 +2590,7 @@ function bindGlobalEventsOnce() {
     } else if (el.id === "set-sync-pending-trip") {
       state.settingsSyncPendingTrip = el.checked;
     } else if (el.closest("#edit-form") && state.editingDraft && el.name) {
-      state.editingDraft[el.name] = el.value;
+      state.editingDraft[el.name] = el.type === "checkbox" ? el.checked : el.value;
       if (el.name === "product_url") syncEditFetchBtn();
       if (el.name === "owner_name") {
         document.querySelectorAll("[data-edit-pick-owner]").forEach((btn) => {

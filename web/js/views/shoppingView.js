@@ -27,10 +27,12 @@ export function renderShoppingSummaryHtml() {
     (sum, i) => sum + (Number(i.price_jpy) || 0) * (Number(i.quantity) || 1),
     0
   );
+  const privateCount = state.items.filter((i) => Boolean(i.is_private)).length;
 
   return `
     <span>待買 <strong>${pendingAll.length}</strong> 件（${formatJpy(pendingJpy)} / ${formatTwd(pendingJpy, jpyRate)}）</span>
     <span>已買 <strong>${boughtAll.length}</strong> 件（${formatJpy(boughtJpy)} / ${formatTwd(boughtJpy, jpyRate)}）</span>
+    ${privateCount > 0 ? `<span class="summary-private-note">含 <strong>${privateCount}</strong> 件 🔒 私密</span>` : ""}
   `;
 }
 
@@ -149,7 +151,7 @@ export function renderShoppingItemCard(item) {
   if (item.trip_name) metaParts.push(item.trip_name);
 
   return `
-    <article class="item-card ${item.is_bought ? "is-bought" : ""}" data-item-id="${escapeHtml(item.id)}">
+    <article class="item-card ${item.is_bought ? "is-bought" : ""} ${item.is_private ? "is-private" : ""}" data-item-id="${escapeHtml(item.id)}">
       <button type="button" class="item-thumb-btn" data-action="lightbox" data-id="${escapeHtml(item.id)}" aria-label="放大查看 ${escapeHtml(item.title)}">
         ${
           imgSrc
@@ -158,7 +160,10 @@ export function renderShoppingItemCard(item) {
         }
       </button>
       <div class="item-body">
-        <h3 class="item-title">${escapeHtml(item.title)}</h3>
+        <div class="item-title-row">
+          <h3 class="item-title">${escapeHtml(item.title)}</h3>
+          ${item.is_private ? `<span class="private-badge" title="只有您的帳號看得到">🔒 僅自己</span>` : ""}
+        </div>
         <p class="item-meta">${escapeHtml(metaParts.join(" · "))}</p>
         <div class="item-price-row">
           ${
@@ -362,6 +367,13 @@ export function renderShoppingTab() {
             </div>
           </div>
 
+          <div class="composer-privacy-row">
+            <label class="toggle-pill" for="draft-private">
+              <input id="draft-private" type="checkbox" ${state.draftPrivate ? "checked" : ""} />
+              <span>🔒 僅自己可見（旅伴看不到此項目與圖片）</span>
+            </label>
+          </div>
+
           <details id="composer-extra" class="composer-extra" ${state.draftExtraOpen ? "open" : ""}>
             <summary>更多細節（日幣價格、數量、備註、旅程）</summary>
             <div class="extra-grid">
@@ -418,6 +430,11 @@ export function renderShoppingTab() {
           <option value="all" ${state.shopStatusFilter === "all" ? "selected" : ""}>全部狀態</option>
           <option value="pending" ${state.shopStatusFilter === "pending" ? "selected" : ""}>只看未買</option>
           <option value="bought" ${state.shopStatusFilter === "bought" ? "selected" : ""}>只看已買</option>
+        </select>
+        <select id="shop-visibility-filter" class="select filter-select ${state.shopVisibilityFilter !== "all" ? "is-active" : ""}" aria-label="可見範圍">
+          <option value="all" ${state.shopVisibilityFilter === "all" ? "selected" : ""}>全部可見範圍</option>
+          <option value="shared" ${state.shopVisibilityFilter === "shared" ? "selected" : ""}>只看旅伴共用</option>
+          <option value="private" ${state.shopVisibilityFilter === "private" ? "selected" : ""}>只看僅自己可見</option>
         </select>
         <select id="shop-cat-filter" class="select filter-select ${state.shopCategoryFilter !== "all" ? "is-active" : ""}" aria-label="分類篩選">
           <option value="all" ${state.shopCategoryFilter === "all" ? "selected" : ""}>全部分類</option>

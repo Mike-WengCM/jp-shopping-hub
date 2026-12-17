@@ -298,17 +298,23 @@ export function renderOutletTab() {
         <button type="button" class="nav-tab" id="outlet-products-tab-btn" data-outlet-mode="products" aria-selected="${state.outletMode === "products"}">商品牆 (${products.length})</button>
         <button type="button" class="nav-tab" id="outlet-changes-tab-btn" data-outlet-mode="changes" aria-selected="${state.outletMode === "changes"}">價格異動 (${filteredChanges.length})</button>
       </div>
-      <label class="outlet-owner-control" for="outlet-default-owner">
-        <span>＋清單歸屬</span>
-        <select id="outlet-default-owner" class="select filter-select select-compact" aria-label="Outlet 加入購物清單對象">
-          ${state.settings.owners
-            .map(
-              (o) =>
-                `<option value="${escapeHtml(o)}" ${state.draftOwner === o ? "selected" : ""}>${escapeHtml(o)}</option>`
-            )
-            .join("")}
-        </select>
-      </label>
+      <div class="outlet-subbar-controls">
+        <label class="toggle-pill outlet-private-toggle" for="outlet-add-private" title="開啟後從 Outlet 加入清單會設為僅自己可見">
+          <input id="outlet-add-private" type="checkbox" ${state.outletAddPrivate ? "checked" : ""} />
+          <span>🔒 私密加入</span>
+        </label>
+        <label class="outlet-owner-control" for="outlet-default-owner">
+          <span>＋清單歸屬</span>
+          <select id="outlet-default-owner" class="select filter-select select-compact" aria-label="Outlet 加入購物清單對象">
+            ${state.settings.owners
+              .map(
+                (o) =>
+                  `<option value="${escapeHtml(o)}" ${state.draftOwner === o ? "selected" : ""}>${escapeHtml(o)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+      </div>
     </div>
 
     ${

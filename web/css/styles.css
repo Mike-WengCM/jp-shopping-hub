@@ -992,6 +992,54 @@ a.btn:focus-visible {
   gap: 4px;
 }
 
+.item-card.is-private {
+  border-left: 3px solid var(--accent);
+}
+
+.item-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.private-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--accent-tint);
+  color: var(--accent);
+  border: 1px solid var(--info-border);
+  white-space: nowrap;
+}
+
+.summary-private-note {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.composer-privacy-row {
+  margin-top: 12px;
+}
+
+.backup-option-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.backup-option-check input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
 .item-title {
   margin: 0;
   font-size: var(--text-body);
@@ -1456,11 +1504,22 @@ body.modal-open {
   margin-top: 18px;
 }
 
+.outlet-subbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-left: auto;
+}
+
+.outlet-private-toggle {
+  min-height: 36px;
+}
+
 .outlet-owner-control {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
   font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;

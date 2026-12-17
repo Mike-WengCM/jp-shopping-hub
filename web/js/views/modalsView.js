@@ -1,5 +1,5 @@
 import { isClipboardReadSupported } from "../imageUtils.js";
-import { getAllCategories, getAllOwners, getItemImageSrc, state } from "../state.js";
+import { canEditItemPrivacy, getAllCategories, getAllOwners, getItemImageSrc, state } from "../state.js";
 import { escapeHtml, formatJpy, formatTwd, safeExternalUrl } from "../utils.js";
 
 export function renderEditMediaRowHtml() {
@@ -45,10 +45,13 @@ export function renderModals() {
           </div>
           ${lb.src ? `<img src="${escapeHtml(lb.src)}" alt="${escapeHtml(lb.title)}" referrerpolicy="no-referrer" />` : `<div class="empty-state">此項目沒有圖片</div>`}
           ${
-            metaText || totalPrice !== null
+            metaText || totalPrice !== null || lb.isPrivate
               ? `
                 <div class="lightbox-meta-row">
-                  ${metaText ? `<span class="lightbox-meta-tag">${escapeHtml(metaText)}</span>` : ""}
+                  <span class="lightbox-meta-tag">
+                    ${lb.isPrivate ? `<span class="private-badge" style="margin-right:6px;">🔒 僅自己可見</span>` : ""}
+                    ${escapeHtml(metaText)}
+                  </span>
                   ${
                     totalPrice !== null
                       ? `<span class="lightbox-price num">數量 ${qty} · ${formatJpy(totalPrice)}${qty > 1 ? `（單 ${formatJpy(unitPrice)}）` : ""} · 約 ${formatTwd(totalPrice, jpyRate)}</span>`
@@ -149,6 +152,18 @@ export function renderModals() {
             <div class="field-group">
               <label class="field-label" for="edit-note">備註</label>
               <textarea id="edit-note" name="note" class="textarea">${escapeHtml(draft.note)}</textarea>
+            </div>
+            <div class="field-group">
+              ${
+                canEditItemPrivacy(state.editingItem)
+                  ? `
+                    <label class="toggle-pill" for="edit-private">
+                      <input id="edit-private" name="is_private" type="checkbox" ${draft.is_private ? "checked" : ""} />
+                      <span>🔒 僅自己可見（旅伴看不到此商品與圖片）</span>
+                    </label>
+                  `
+                  : `<p class="help-text" style="margin-top:0;">此商品為旅伴建立的共用項目，無法設為個人私密。</p>`
+              }
             </div>
             <div class="field-group">
               <label class="field-label" for="edit-file">商品圖片</label>

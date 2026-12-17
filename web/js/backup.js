@@ -24,15 +24,22 @@ function todayStamp() {
   return `${y}-${m}-${d}`;
 }
 
-export async function exportBackupZip(supabase, items, settings, onProgress = null) {
+export async function exportBackupZip(
+  supabase,
+  items,
+  settings,
+  onProgress = null,
+  { includePrivate = true } = {}
+) {
   const zip = new JSZip();
   const imagesFolder = zip.folder("images");
-  const total = items.length;
+  const targetItems = includePrivate ? items : items.filter((it) => !it.is_private);
+  const total = targetItems.length;
   let done = 0;
 
   onProgress?.({ phase: "export", done: 0, total });
 
-  const exportedItems = await runWithConcurrency(items, TRANSFER_CONCURRENCY, async (item) => {
+  const exportedItems = await runWithConcurrency(targetItems, TRANSFER_CONCURRENCY, async (item) => {
     let zipImageName = "";
     if (item.image_path) {
       const { data, error } = await supabase.storage
@@ -58,6 +65,7 @@ export async function exportBackupZip(supabase, items, settings, onProgress = nu
       owner_name: item.owner_name || "",
       note: item.note || "",
       is_bought: Boolean(item.is_bought),
+      is_private: Boolean(item.is_private),
       bought_at: item.bought_at || null,
       created_at: item.created_at || null,
     };
@@ -127,6 +135,7 @@ export async function importBackupZip(
   let payloads = [];
   try {
     payloads = await runWithConcurrency(itemsToImport, TRANSFER_CONCURRENCY, async (row) => {
+      const isPrivate = Boolean(row.is_private);
       let uploadedPath = "";
       if (row.image_zip_file) {
         const imgFile = zip.file(row.image_zip_file);
@@ -135,7 +144,8 @@ export async function importBackupZip(
           const ext = row.image_zip_file.split(".").pop()?.toLowerCase() || "webp";
           const contentType =
             ext === "png" ? "image/png" : ext === "jpg" || ext === "jpeg" ? "image/jpeg" : "image/webp";
-          const newPath = `${userId}/${crypto.randomUUID()}.${ext}`;
+          const prefix = isPrivate ? `private/${userId}` : userId;
+          const newPath = `${prefix}/${crypto.randomUUID()}.${ext}`;
           const { error: upErr } = await supabase.storage
             .from(STORAGE_BUCKET)
             .upload(newPath, blob, { contentType, upsert: false });
@@ -149,7 +159,7 @@ export async function importBackupZip(
       done += 1;
       onProgress?.({ phase: "import", done, total });
 
-      return {
+      const itemPayload = {
         trip_name: row._resolvedTrip,
         title: row._resolvedTitle,
         image_path: uploadedPath,
@@ -164,6 +174,8 @@ export async function importBackupZip(
         bought_at: row.is_bought ? (row.bought_at || new Date().toISOString()) : null,
         created_by: userId,
       };
+      if (isPrivate) itemPayload.is_private = true;
+      return itemPayload;
     });
 
     for (let i = 0; i < payloads.length; i += INSERT_BATCH_SIZE) {
@@ -203,7 +215,8 @@ function csvCell(value) {
   return `"${safe.replaceAll('"', '""')}"`;
 }
 
-export function exportShoppingCsv(items, jpyRate) {
+export function exportShoppingCsv(items, jpyRate, { includePrivate = true } = {}) {
+  const targetItems = includePrivate ? items : items.filter((it) => !it.is_private);
   const headers = [
     "旅程",
     "商品名稱",
@@ -214,13 +227,14 @@ export function exportShoppingCsv(items, jpyRate) {
     "日幣小計",
     "約略台幣",
     "購買狀態",
+    "可見範圍",
     "備註",
     "商品網址",
     "圖片網址",
     "建立時間",
   ];
   const lines = [headers.map(csvCell).join(",")];
-  for (const item of items) {
+  for (const item of targetItems) {
     const qty = Math.max(1, Number(item.quantity) || 1);
     const unit = typeof item.price_jpy === "number" ? item.price_jpy : "";
     const subJpy = typeof item.price_jpy === "number" ? item.price_jpy * qty : "";
@@ -236,6 +250,7 @@ export function exportShoppingCsv(items, jpyRate) {
         subJpy,
         twd,
         item.is_bought ? "已購買" : "待購買",
+        item.is_private ? "僅自己可見" : "共用",
         item.note,
         item.product_url,
         item.image_url,

@@ -71,6 +71,7 @@ export const state = {
   items: [],
   shopSearch: "",
   shopStatusFilter: "all", // all | pending | bought
+  shopVisibilityFilter: "all", // all | shared | private
   shopCategoryFilter: "all",
   shopOwnerFilter: "all",
   shopTripFilter: "all",
@@ -94,6 +95,7 @@ export const state = {
   draftQty: "1",
   draftNote: "",
   draftTrip: "",
+  draftPrivate: false,
   draftExtraOpen: false,
   draftImageFile: null,
   draftImagePreview: "",
@@ -121,11 +123,12 @@ export const state = {
   outletChangesBrand: "all",
   outletChangesType: "all", // all | drop | restock | new | increase
   outletChangesSearch: "",
+  outletAddPrivate: false,
   lastOutletSyncAt: 0,
   addingOutletUrl: "",
 
   // Modals
-  lightbox: null, // { id, isShoppingItem, isBought, priceJpy, qty, category, ownerName, src, title, note, url }
+  lightbox: null, // { id, isShoppingItem, isBought, isPrivate, priceJpy, qty, category, ownerName, src, title, note, url }
   editingItem: null,
   editingDraft: null,
   editImageFile: null,
@@ -141,6 +144,7 @@ export const state = {
   // Backup busy flags
   backupBusy: false,
   backupStatusText: "",
+  exportIncludePrivate: true,
   authError: "",
   authSubmitting: false,
 };
@@ -224,6 +228,7 @@ export function resetDraft() {
   state.draftPriceJpy = "";
   state.draftQty = "1";
   state.draftNote = "";
+  state.draftPrivate = false;
   state.draftImageFile = null;
   state.draftImagePreview = "";
   state.draftImageUrl = "";
@@ -257,6 +262,8 @@ export function resetSessionState() {
   state.savingDraft = false;
   state.lastFocusBeforeModal = null;
   state.draftTrip = "";
+  state.outletAddPrivate = false;
+  state.shopVisibilityFilter = "all";
   state.settingsDirty = false;
   state.lastSyncAt = 0;
   state.lastOutletSyncAt = 0;
@@ -282,10 +289,17 @@ export function getAllTrips() {
   return [...new Set([state.settings.active_trip, ...state.items.map((i) => i.trip_name).filter(Boolean)])];
 }
 
+export function canEditItemPrivacy(item) {
+  const userId = state.session?.user?.id;
+  if (!userId || !item) return false;
+  return item.created_by === userId;
+}
+
 export function hasActiveShoppingFilter() {
   return Boolean(
     state.shopSearch.trim() ||
       state.shopStatusFilter !== "all" ||
+      state.shopVisibilityFilter !== "all" ||
       state.shopCategoryFilter !== "all" ||
       state.shopOwnerFilter !== "all" ||
       state.shopTripFilter !== "all"
@@ -294,6 +308,7 @@ export function hasActiveShoppingFilter() {
 
 export function countActiveShoppingSecondaryFilters() {
   let n = 0;
+  if (state.shopVisibilityFilter !== "all") n += 1;
   if (state.shopCategoryFilter !== "all") n += 1;
   if (state.shopOwnerFilter !== "all") n += 1;
   if (state.shopTripFilter !== "all") n += 1;
@@ -394,6 +409,8 @@ export function getFilteredShoppingItems() {
   const filtered = state.items.filter((item) => {
     if (state.shopStatusFilter === "pending" && item.is_bought) return false;
     if (state.shopStatusFilter === "bought" && !item.is_bought) return false;
+    if (state.shopVisibilityFilter === "shared" && item.is_private) return false;
+    if (state.shopVisibilityFilter === "private" && !item.is_private) return false;
     if (state.shopCategoryFilter !== "all" && item.category !== state.shopCategoryFilter) return false;
     if (state.shopOwnerFilter !== "all" && item.owner_name !== state.shopOwnerFilter) return false;
     if (state.shopTripFilter !== "all" && item.trip_name !== state.shopTripFilter) return false;

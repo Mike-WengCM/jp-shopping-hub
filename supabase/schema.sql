@@ -20,13 +20,20 @@ create table if not exists public.jp_shopping_items (
     note text not null default '',
     is_bought boolean not null default false,
     bought_at timestamptz,
+    is_private boolean not null default false,
     created_by uuid references auth.users(id) on delete set null,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
 
+alter table public.jp_shopping_items
+    add column if not exists is_private boolean not null default false;
+
 create index if not exists idx_jp_shopping_items_trip_bought
     on public.jp_shopping_items (trip_name, is_bought, created_at desc);
+
+create index if not exists idx_jp_shopping_items_visibility
+    on public.jp_shopping_items (is_private, created_by, is_bought, created_at desc);
 
 -- 2. Outlet 最新商品資料表
 create table if not exists public.jp_outlet_products (
@@ -130,14 +137,37 @@ alter table public.jp_outlet_products enable row level security;
 alter table public.jp_outlet_price_changes enable row level security;
 alter table public.jp_app_settings enable row level security;
 
--- jp_shopping_items：已登入旅伴皆可共同新增/修改/刪除
+-- jp_shopping_items：共用項目（is_private = false）全旅伴可讀寫刪；私密項目僅建立者本人可存取
 drop policy if exists "auth_all_shopping_items" on public.jp_shopping_items;
-create policy "auth_all_shopping_items"
+drop policy if exists "auth_select_shopping_items" on public.jp_shopping_items;
+drop policy if exists "auth_insert_shopping_items" on public.jp_shopping_items;
+drop policy if exists "auth_update_shopping_items" on public.jp_shopping_items;
+drop policy if exists "auth_delete_shopping_items" on public.jp_shopping_items;
+
+create policy "auth_select_shopping_items"
     on public.jp_shopping_items
-    for all
+    for select
     to authenticated
-    using (true)
-    with check (true);
+    using (not is_private or created_by = auth.uid());
+
+create policy "auth_insert_shopping_items"
+    on public.jp_shopping_items
+    for insert
+    to authenticated
+    with check (created_by = auth.uid());
+
+create policy "auth_update_shopping_items"
+    on public.jp_shopping_items
+    for update
+    to authenticated
+    using (not is_private or created_by = auth.uid())
+    with check (not is_private or created_by = auth.uid());
+
+create policy "auth_delete_shopping_items"
+    on public.jp_shopping_items
+    for delete
+    to authenticated
+    using (not is_private or created_by = auth.uid());
 
 -- jp_app_settings：已登入旅伴可讀取與更新匯率/旅程名稱
 drop policy if exists "auth_all_app_settings" on public.jp_app_settings;
@@ -186,29 +216,44 @@ create policy "auth_select_jp_images"
     on storage.objects
     for select
     to authenticated
-    using (bucket_id = 'jp-shopping-images');
+    using (
+        bucket_id = 'jp-shopping-images'
+        and (name not like 'private/%' or name like ('private/' || auth.uid()::text || '/%'))
+    );
 
 drop policy if exists "auth_insert_jp_images" on storage.objects;
 create policy "auth_insert_jp_images"
     on storage.objects
     for insert
     to authenticated
-    with check (bucket_id = 'jp-shopping-images');
+    with check (
+        bucket_id = 'jp-shopping-images'
+        and (name not like 'private/%' or name like ('private/' || auth.uid()::text || '/%'))
+    );
 
 drop policy if exists "auth_update_jp_images" on storage.objects;
 create policy "auth_update_jp_images"
     on storage.objects
     for update
     to authenticated
-    using (bucket_id = 'jp-shopping-images')
-    with check (bucket_id = 'jp-shopping-images');
+    using (
+        bucket_id = 'jp-shopping-images'
+        and (name not like 'private/%' or name like ('private/' || auth.uid()::text || '/%'))
+    )
+    with check (
+        bucket_id = 'jp-shopping-images'
+        and (name not like 'private/%' or name like ('private/' || auth.uid()::text || '/%'))
+    );
 
 drop policy if exists "auth_delete_jp_images" on storage.objects;
 create policy "auth_delete_jp_images"
     on storage.objects
     for delete
     to authenticated
-    using (bucket_id = 'jp-shopping-images');
+    using (
+        bucket_id = 'jp-shopping-images'
+        and (name not like 'private/%' or name like ('private/' || auth.uid()::text || '/%'))
+    );
 
 -- ============================================================================
 -- Realtime 即時同步（選用：讓旅伴新增/打勾時畫面自動更新）
