@@ -10,6 +10,7 @@ import {
   applyLoadedSettings,
   applyTheme,
   canEditItemPrivacy,
+  countActiveOutletChangesSecondaryFilters,
   countActiveOutletSecondaryFilters,
   countActiveShoppingSecondaryFilters,
   getAllCategories,
@@ -1402,7 +1403,21 @@ function renderShellHtml() {
       </div>
     </header>
     <main class="container">${offlineBanner}${mainHtml}</main>
+    <button
+      type="button"
+      id="btn-scroll-top"
+      class="scroll-top-btn ${state.activeTab === "shopping" && !state.composerMobileOpen ? "has-fab" : ""}"
+      aria-label="回到頂部"
+      title="回到頂部"
+    >↑</button>
   `;
+}
+
+function syncScrollTopBtn() {
+  const btn = document.getElementById("btn-scroll-top");
+  if (!btn) return;
+  btn.classList.toggle("is-visible", window.scrollY > 360);
+  btn.classList.toggle("has-fab", state.activeTab === "shopping" && !state.composerMobileOpen);
 }
 
 function syncModalBodyLock() {
@@ -1424,6 +1439,7 @@ function renderMainShell() {
     return;
   }
   shellRoot.innerHTML = state.session ? renderShellHtml() : renderLoginScreen();
+  syncScrollTopBtn();
 }
 
 function render() {
@@ -1439,6 +1455,7 @@ function render() {
     <div id="modal-root">${state.session ? renderModals() : ""}</div>
   `;
   syncModalBodyLock();
+  syncScrollTopBtn();
   bindGlobalEventsOnce();
 }
 
@@ -1485,6 +1502,8 @@ function syncFilterSelectActiveStates() {
     ["outlet-sort", state.outletSort !== "default"],
     ["outlet-changes-type", state.outletChangesType !== "all"],
     ["outlet-changes-brand", state.outletChangesBrand !== "all"],
+    ["outlet-changes-item-type", state.outletChangesItemType !== "all"],
+    ["outlet-changes-sort", state.outletChangesSort !== "default"],
   ];
   for (const [id, active] of pairs) {
     document.getElementById(id)?.classList.toggle("is-active", active);
@@ -1518,6 +1537,21 @@ function syncOutletMobileFilterUi() {
   }
 }
 
+function syncOutletChangesMobileFilterUi() {
+  const grid = document.getElementById("outlet-changes-filter-grid");
+  const toggleBtn = document.getElementById("btn-toggle-outlet-changes-filters");
+  const count = countActiveOutletChangesSecondaryFilters();
+  if (grid) grid.classList.toggle("is-open", state.outletChangesFiltersMobileOpen);
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", state.outletChangesFiltersMobileOpen ? "true" : "false");
+    toggleBtn.classList.toggle("is-active", count > 0);
+    toggleBtn.textContent = `${count > 0 ? `篩選 (${count})` : "篩選 / 排序"} ${state.outletChangesFiltersMobileOpen ? "▴" : "▾"}`;
+  }
+  document.querySelectorAll("[data-outlet-change-quick]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", btn.dataset.outletChangeQuick === state.outletChangesType ? "true" : "false");
+  });
+}
+
 function syncComposerMobileState() {
   const composer = document.getElementById("shopping-composer");
   const toggleBtn = document.getElementById("btn-toggle-composer");
@@ -1530,6 +1564,7 @@ function syncComposerMobileState() {
   if (fabBtn) {
     fabBtn.classList.toggle("is-hidden", state.composerMobileOpen);
   }
+  syncScrollTopBtn();
 }
 
 function syncComposerDraftBadge() {
@@ -1639,16 +1674,22 @@ function updateOutletChangesResults() {
   const footer = document.getElementById("outlet-changes-filter-footer");
   if (footer) footer.hidden = !active;
   syncFilterSelectActiveStates();
+  syncOutletChangesMobileFilterUi();
 }
 
 function resetOutletChangesFilters() {
   state.outletChangesSearch = "";
   state.outletChangesBrand = "all";
   state.outletChangesType = "all";
+  state.outletChangesItemType = "all";
+  state.outletChangesSort = "default";
+  state.outletChangesVisibleLimit = 30;
   const map = {
     "outlet-changes-search": "",
     "outlet-changes-brand": "all",
     "outlet-changes-type": "all",
+    "outlet-changes-item-type": "all",
+    "outlet-changes-sort": "default",
   };
   for (const [id, val] of Object.entries(map)) {
     const el = document.getElementById(id);
@@ -2148,9 +2189,29 @@ function bindGlobalEventsOnce() {
       return;
     }
 
+    if (target.id === "btn-scroll-top") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+
     if (target.id === "btn-toggle-outlet-filters") {
       state.outletFiltersMobileOpen = !state.outletFiltersMobileOpen;
       syncOutletMobileFilterUi();
+      return;
+    }
+
+    if (target.id === "btn-toggle-outlet-changes-filters") {
+      state.outletChangesFiltersMobileOpen = !state.outletChangesFiltersMobileOpen;
+      syncOutletChangesMobileFilterUi();
+      return;
+    }
+
+    if (target.dataset.outletChangeQuick) {
+      state.outletChangesType = target.dataset.outletChangeQuick;
+      state.outletChangesVisibleLimit = 30;
+      const sel = document.getElementById("outlet-changes-type");
+      if (sel) sel.value = state.outletChangesType;
+      updateOutletChangesResults();
       return;
     }
 
@@ -2212,6 +2273,18 @@ function bindGlobalEventsOnce() {
     if (target.id === "btn-outlet-load-more") {
       state.outletVisibleLimit += 60;
       updateOutletResults();
+      return;
+    }
+
+    if (target.id === "btn-outlet-changes-load-more") {
+      state.outletChangesVisibleLimit += 30;
+      updateOutletChangesResults();
+      return;
+    }
+
+    if (target.id === "btn-outlet-changes-show-all") {
+      state.outletChangesVisibleLimit = Math.max(30, getFilteredOutletChanges().length);
+      updateOutletChangesResults();
       return;
     }
 
@@ -2466,6 +2539,7 @@ function bindGlobalEventsOnce() {
     } else if (e.target.id === "outlet-changes-search") {
       delete e.target.dataset.composing;
       state.outletChangesSearch = e.target.value;
+      state.outletChangesVisibleLimit = 30;
       clearTimeout(outletChangesSearchTimer);
       updateOutletChangesResults();
     }
@@ -2532,6 +2606,7 @@ function bindGlobalEventsOnce() {
     } else if (el.id === "outlet-changes-search") {
       if (el.dataset.composing === "1" || e.isComposing) return;
       state.outletChangesSearch = el.value;
+      state.outletChangesVisibleLimit = 30;
       clearTimeout(outletChangesSearchTimer);
       outletChangesSearchTimer = setTimeout(() => updateOutletChangesResults(), 160);
     } else if (el.id === "set-rate") {
@@ -2627,9 +2702,19 @@ function bindGlobalEventsOnce() {
       updateOutletResults();
     } else if (el.id === "outlet-changes-type") {
       state.outletChangesType = el.value;
+      state.outletChangesVisibleLimit = 30;
       updateOutletChangesResults();
     } else if (el.id === "outlet-changes-brand") {
       state.outletChangesBrand = el.value;
+      state.outletChangesVisibleLimit = 30;
+      updateOutletChangesResults();
+    } else if (el.id === "outlet-changes-item-type") {
+      state.outletChangesItemType = el.value;
+      state.outletChangesVisibleLimit = 30;
+      updateOutletChangesResults();
+    } else if (el.id === "outlet-changes-sort") {
+      state.outletChangesSort = el.value;
+      state.outletChangesVisibleLimit = 30;
       updateOutletChangesResults();
     } else if (el.id === "outlet-default-owner") {
       state.draftOwner = el.value;
@@ -2699,15 +2784,17 @@ function bindGlobalEventsOnce() {
     (e) => {
       const img = e.target;
       if (!(img instanceof HTMLImageElement)) return;
-      if (!img.closest(".item-thumb-btn, .outlet-img-btn, .preview-thumb-wrap, .lightbox-card")) return;
+      if (!img.closest(".item-thumb-btn, .outlet-img-btn, .change-thumb-btn, .preview-thumb-wrap, .lightbox-card")) return;
       const placeholder = document.createElement("span");
       placeholder.className = "thumb-placeholder";
-      placeholder.textContent = "圖片無法載入";
+      placeholder.textContent = img.closest(".change-thumb-btn") ? "無圖" : "圖片無法載入";
       img.replaceWith(placeholder);
     },
     true
   );
 }
+
+window.addEventListener("scroll", syncScrollTopBtn, { passive: true });
 
 window.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;

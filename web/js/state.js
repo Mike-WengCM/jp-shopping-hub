@@ -144,7 +144,11 @@ export const state = {
   outletVisibleLimit: 60,
   outletChangesBrand: "all",
   outletChangesType: "all", // all | drop | restock | new | increase
+  outletChangesItemType: "all",
+  outletChangesSort: "default", // default | drop_pct | price_asc | price_desc
   outletChangesSearch: "",
+  outletChangesFiltersMobileOpen: false,
+  outletChangesVisibleLimit: 30,
   outletAddPrivate: false,
   lastOutletSyncAt: 0,
   addingOutletUrl: "",
@@ -582,23 +586,57 @@ export function getOutletProductByUrl(rawUrl) {
 
 export function getFilteredOutletChanges() {
   const kw = state.outletChangesSearch.trim().toLowerCase();
-  return state.outletChanges.filter((c) => {
+  const filtered = state.outletChanges.filter((c) => {
+    const matchedProd = getOutletProductByUrl(c.url);
+    const itemType = classifyOutletType(matchedProd || c);
     if (state.outletChangesBrand !== "all" && c.brand !== state.outletChangesBrand) return false;
     if (state.outletChangesType !== "all" && c.change_type !== state.outletChangesType) return false;
+    if (state.outletChangesItemType !== "all" && itemType !== state.outletChangesItemType) return false;
     if (kw) {
-      const text = `${c.brand} ${c.category} ${c.name} ${c.change_type}`.toLowerCase();
+      const aliases = OUTLET_TYPE_ALIASES[itemType] || "";
+      const text = `${c.brand} ${c.category} ${itemType} ${aliases} ${c.name} ${c.change_type}`.toLowerCase();
       if (!text.includes(kw)) return false;
     }
     return true;
   });
+
+  if (state.outletChangesSort === "drop_pct") {
+    filtered.sort((a, b) => {
+      const aDrop = a.change_type === "drop" ? 1 : 0;
+      const bDrop = b.change_type === "drop" ? 1 : 0;
+      if (aDrop !== bDrop) return bDrop - aDrop;
+      const pctDiff = (Number(b.diff_percent) || 0) - (Number(a.diff_percent) || 0);
+      if (pctDiff !== 0) return pctDiff;
+      const amtDiff = (Number(b.diff_amount) || 0) - (Number(a.diff_amount) || 0);
+      if (amtDiff !== 0) return amtDiff;
+      return String(b.recorded_at || "").localeCompare(String(a.recorded_at || ""));
+    });
+  } else if (state.outletChangesSort === "price_asc") {
+    filtered.sort((a, b) => (a.new_price ?? 9e9) - (b.new_price ?? 9e9));
+  } else if (state.outletChangesSort === "price_desc") {
+    filtered.sort((a, b) => (b.new_price ?? -1) - (a.new_price ?? -1));
+  }
+
+  return filtered;
 }
 
 export function hasActiveOutletChangesFilter() {
   return Boolean(
     state.outletChangesSearch.trim() ||
       state.outletChangesBrand !== "all" ||
-      state.outletChangesType !== "all"
+      state.outletChangesType !== "all" ||
+      state.outletChangesItemType !== "all" ||
+      state.outletChangesSort !== "default"
   );
+}
+
+export function countActiveOutletChangesSecondaryFilters() {
+  let n = 0;
+  if (state.outletChangesBrand !== "all") n += 1;
+  if (state.outletChangesItemType !== "all") n += 1;
+  if (state.outletChangesSort !== "default") n += 1;
+  if (state.outletChangesType === "new" || state.outletChangesType === "increase") n += 1;
+  return n;
 }
 
 export function getAddedOutletUrlSet() {
