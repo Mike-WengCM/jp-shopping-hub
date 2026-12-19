@@ -1,6 +1,7 @@
 import { exportBackupZip, exportShoppingCsv, importBackupZip } from "./backup.js";
 import { DEFAULT_CATEGORIES, parseTagInput } from "./constants.js";
 import {
+  blobToBase64,
   compressImageFile,
   extractClipboardImage,
   extractDroppedImage,
@@ -862,6 +863,270 @@ function isCoarsePointerDevice() {
   return Boolean(window.matchMedia?.("(pointer: coarse)").matches);
 }
 
+async function prepareImageAnalysisPayload(file, imageUrl) {
+  const categories = state.settings.categories.slice(0, 30);
+  if (file) {
+    const { blob, contentType } = await compressImageFile(file, 1000, 0.82);
+    const base64 = await blobToBase64(blob);
+    return { image_base64: base64, mime_type: contentType, categories };
+  }
+  const cleanUrl = safeExternalUrl(imageUrl);
+  if (cleanUrl) {
+    return { image_url: cleanUrl, categories };
+  }
+  return null;
+}
+
+function syncDraftCategoryPickersDom() {
+  document.querySelectorAll("[data-pick-category]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", btn.dataset.pickCategory === state.draftCategory ? "true" : "false");
+  });
+}
+
+function syncDraftExtraOpenDom() {
+  const details = document.getElementById("composer-extra");
+  if (details && state.draftExtraOpen) {
+    details.open = true;
+  }
+}
+
+async function handleAnalyzeDraftImage({ auto = false } = {}) {
+  const hasSource = Boolean(state.draftImageFile || safeExternalUrl(state.draftImageUrl));
+  if (!hasSource) return;
+
+  if (state.isOffline) {
+    if (!auto) showToast("目前為離線狀態，無法使用 AI 圖片辨識", true);
+    return;
+  }
+
+  if (auto && state.draftPrivate) {
+    state.imageStatusText = "私密項目不自動雲端辨識，需要時可點「AI 辨識」";
+    state.imageStatusIsError = false;
+    updateComposerMediaRow();
+    return;
+  }
+
+  const supabase = getSupabase();
+  if (!supabase) return;
+
+  const reqSeq = ++state.imageAnalysisSeq;
+  state.imageAnalyzing = true;
+  state.imageStatusText = "";
+  state.imageStatusIsError = false;
+  updateComposerMediaRow();
+
+  try {
+    const payload = await prepareImageAnalysisPayload(state.draftImageFile, state.draftImageUrl);
+    if (!payload || reqSeq !== state.imageAnalysisSeq) return;
+
+    const { data, error } = await supabase.functions.invoke("analyze-product-image", {
+      body: payload,
+    });
+    if (reqSeq !== state.imageAnalysisSeq) return;
+
+    if (error) {
+      state.imageStatusText = "AI 辨識暫時無法使用，可稍後重試或手動填寫";
+      state.imageStatusIsError = true;
+      return;
+    }
+
+    if (!data?.ok) {
+      if (data?.error_code === "not_configured") {
+        state.imageStatusText = auto ? "" : "尚未設定 GEMINI_API_KEY，無法使用 AI 辨識";
+        state.imageStatusIsError = !auto;
+      } else {
+        state.imageStatusText = String(data?.message || "未辨識出可用商品資訊，可手動填寫");
+        state.imageStatusIsError = Boolean(data?.error_code);
+      }
+      return;
+    }
+
+    const filled = [];
+    const curTitle = state.draftTitle.trim();
+    const canReplaceTitle =
+      !curTitle ||
+      (Boolean(state.autoFilledMeta.title) && curTitle === state.autoFilledMeta.title);
+    if (canReplaceTitle && data.title) {
+      const nextTitle = String(data.title).trim();
+      state.draftTitle = nextTitle;
+      state.autoFilledMeta.title = nextTitle;
+      const titleEl = document.getElementById("draft-title");
+      if (titleEl) titleEl.value = nextTitle;
+      filled.push("名稱");
+    }
+
+    const nextCategory = String(data.category || "").trim();
+    const canReplaceCategory =
+      Boolean(nextCategory) &&
+      state.settings.categories.includes(nextCategory) &&
+      (!state.draftCategoryTouched ||
+        (Boolean(state.autoFilledMeta.category) && state.draftCategory === state.autoFilledMeta.category));
+    if (canReplaceCategory && state.draftCategory !== nextCategory) {
+      state.draftCategory = nextCategory;
+      state.autoFilledMeta.category = nextCategory;
+      syncDraftCategoryPickersDom();
+      filled.push(`分類（${nextCategory}）`);
+    }
+
+    const curPrice = state.draftPriceJpy.trim();
+    const canReplacePrice =
+      !curPrice ||
+      (Boolean(state.autoFilledMeta.priceJpy) && curPrice === state.autoFilledMeta.priceJpy);
+    if (canReplacePrice && typeof data.price_jpy === "number" && data.price_jpy > 0) {
+      const nextPrice = String(data.price_jpy);
+      state.draftPriceJpy = nextPrice;
+      state.autoFilledMeta.priceJpy = nextPrice;
+      const priceEl = document.getElementById("draft-price");
+      if (priceEl) priceEl.value = nextPrice;
+      updateDraftTwdHint();
+      state.draftExtraOpen = true;
+      syncDraftExtraOpenDom();
+      filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
+    }
+
+    const curNote = state.draftNote.trim();
+    const canReplaceNote =
+      !curNote ||
+      (Boolean(state.autoFilledMeta.note) && curNote === state.autoFilledMeta.note);
+    if (canReplaceNote && data.note) {
+      const nextNote = String(data.note).trim();
+      state.draftNote = nextNote;
+      state.autoFilledMeta.note = nextNote;
+      const noteEl = document.getElementById("draft-note");
+      if (noteEl) noteEl.value = nextNote;
+      state.draftExtraOpen = true;
+      syncDraftExtraOpenDom();
+      filled.push("備註");
+    }
+
+    updateComposerDupWarning();
+    syncComposerDraftBadge();
+    state.imageStatusText = filled.length
+      ? `AI 已補齊：${filled.join("、")}`
+      : "AI 已辨識（現有欄位皆已有內容）";
+    state.imageStatusIsError = false;
+  } catch {
+    if (reqSeq === state.imageAnalysisSeq) {
+      state.imageStatusText = "AI 辨識失敗，可點「AI 辨識」重試或手動填寫";
+      state.imageStatusIsError = true;
+    }
+  } finally {
+    if (reqSeq === state.imageAnalysisSeq) {
+      state.imageAnalyzing = false;
+      updateComposerMediaRow();
+    }
+  }
+}
+
+async function handleAnalyzeEditImage() {
+  if (!guardOnline()) return;
+  const draft = state.editingDraft;
+  const editing = state.editingItem;
+  if (!draft || !editing) return;
+  const imgUrl = state.removeEditImage ? "" : (state.editImageUrl || state.editImagePreview || getItemImageSrc(editing));
+  if (!state.editImageFile && !safeExternalUrl(imgUrl)) {
+    showToast("請先附上商品圖片再進行辨識", true);
+    return;
+  }
+
+  const supabase = getSupabase();
+  if (!supabase) return;
+
+  const reqSeq = ++state.editImageAnalysisSeq;
+  state.editImageAnalyzing = true;
+  state.editImageStatusText = "";
+  state.editImageStatusIsError = false;
+  updateEditMediaRow();
+
+  try {
+    const payload = await prepareImageAnalysisPayload(state.editImageFile, imgUrl);
+    if (!payload || reqSeq !== state.editImageAnalysisSeq || !state.editingDraft) return;
+
+    const { data, error } = await supabase.functions.invoke("analyze-product-image", {
+      body: payload,
+    });
+    if (reqSeq !== state.editImageAnalysisSeq || !state.editingDraft) return;
+
+    if (error || !data?.ok) {
+      state.editImageStatusText = String(data?.message || "AI 辨識暫時無法使用，請手動填寫");
+      state.editImageStatusIsError = true;
+      return;
+    }
+
+    const filled = [];
+    const curTitle = String(state.editingDraft.title || "").trim();
+    const canReplaceTitle =
+      !curTitle ||
+      curTitle === "未命名商品" ||
+      (Boolean(state.editAutoFilledMeta.title) && curTitle === state.editAutoFilledMeta.title);
+    if (canReplaceTitle && data.title) {
+      const nextTitle = String(data.title).trim();
+      state.editingDraft.title = nextTitle;
+      state.editAutoFilledMeta.title = nextTitle;
+      const el = document.getElementById("edit-title");
+      if (el) el.value = nextTitle;
+      filled.push("名稱");
+    }
+
+    const nextCategory = String(data.category || "").trim();
+    const curCat = String(state.editingDraft.category || "").trim();
+    const canReplaceCat =
+      Boolean(nextCategory) &&
+      state.settings.categories.includes(nextCategory) &&
+      (!curCat ||
+        curCat === "其他" ||
+        (Boolean(state.editAutoFilledMeta.category) && curCat === state.editAutoFilledMeta.category));
+    if (canReplaceCat && curCat !== nextCategory) {
+      state.editingDraft.category = nextCategory;
+      state.editAutoFilledMeta.category = nextCategory;
+      const el = document.getElementById("edit-category");
+      if (el) el.value = nextCategory;
+      filled.push(`分類（${nextCategory}）`);
+    }
+
+    const curPrice = String(state.editingDraft.price_jpy ?? "").trim();
+    const canReplacePrice =
+      !curPrice ||
+      (Boolean(state.editAutoFilledMeta.priceJpy) && curPrice === state.editAutoFilledMeta.priceJpy);
+    if (canReplacePrice && typeof data.price_jpy === "number" && data.price_jpy > 0) {
+      const nextPrice = String(data.price_jpy);
+      state.editingDraft.price_jpy = nextPrice;
+      state.editAutoFilledMeta.priceJpy = nextPrice;
+      const el = document.getElementById("edit-price");
+      if (el) el.value = nextPrice;
+      filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
+    }
+
+    const curNote = String(state.editingDraft.note || "").trim();
+    const canReplaceNote =
+      !curNote ||
+      (Boolean(state.editAutoFilledMeta.note) && curNote === state.editAutoFilledMeta.note);
+    if (canReplaceNote && data.note) {
+      const nextNote = String(data.note).trim();
+      state.editingDraft.note = nextNote;
+      state.editAutoFilledMeta.note = nextNote;
+      const el = document.getElementById("edit-note");
+      if (el) el.value = nextNote;
+      filled.push("備註");
+    }
+
+    state.editImageStatusText = filled.length
+      ? `AI 已補齊：${filled.join("、")}`
+      : "AI 已辨識（現有欄位皆已有內容）";
+    state.editImageStatusIsError = false;
+  } catch {
+    if (reqSeq === state.editImageAnalysisSeq) {
+      state.editImageStatusText = "AI 辨識失敗，請稍後再試";
+      state.editImageStatusIsError = true;
+    }
+  } finally {
+    if (reqSeq === state.editImageAnalysisSeq) {
+      state.editImageAnalyzing = false;
+      updateEditMediaRow();
+    }
+  }
+}
+
 async function openEditModal(item) {
   clearTimeout(editDeleteTimer);
   state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -883,7 +1148,11 @@ async function openEditModal(item) {
   state.editImageUrl = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
-  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "" };
+  state.editImageAnalyzing = false;
+  state.editImageStatusText = "";
+  state.editImageStatusIsError = false;
+  state.editImageAnalysisSeq += 1;
+  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "", category: "", note: "" };
   state.editDeleteConfirmArmed = false;
   renderModalRoot();
   if (!isCoarsePointerDevice()) {
@@ -901,7 +1170,11 @@ function closeEditModal() {
   state.editImageUrl = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
-  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "" };
+  state.editImageAnalyzing = false;
+  state.editImageStatusText = "";
+  state.editImageStatusIsError = false;
+  state.editImageAnalysisSeq += 1;
+  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "", category: "", note: "" };
   state.editDeleteConfirmArmed = false;
   renderModalRoot();
   const prev = state.lastFocusBeforeModal;
@@ -1834,6 +2107,9 @@ function applyDraftImageFile(file, toastMessage = "") {
   revokeDraftPreview();
   state.draftImageFile = file;
   state.draftImagePreview = URL.createObjectURL(file);
+  state.imageAnalysisSeq += 1;
+  state.imageStatusText = "";
+  state.imageStatusIsError = false;
   if (!state.composerMobileOpen) {
     state.composerMobileOpen = true;
     syncComposerMobileState();
@@ -1841,6 +2117,7 @@ function applyDraftImageFile(file, toastMessage = "") {
   updateComposerMediaRow();
   syncComposerDraftBadge();
   if (toastMessage) showToast(toastMessage);
+  handleAnalyzeDraftImage({ auto: true });
 }
 
 function applyEditImageFile(file, toastMessage = "") {
@@ -1850,6 +2127,9 @@ function applyEditImageFile(file, toastMessage = "") {
   state.editImagePreview = URL.createObjectURL(file);
   state.editImageUrl = "";
   state.removeEditImage = false;
+  state.editImageAnalysisSeq += 1;
+  state.editImageStatusText = "";
+  state.editImageStatusIsError = false;
   updateEditMediaRow();
   if (toastMessage) showToast(toastMessage);
 }
@@ -1883,6 +2163,9 @@ function handleClipboardPasteButtonClick(mode) {
         state.draftImageFile = null;
         state.draftImagePreview = "";
         state.draftImageUrl = result.imageUrl;
+        state.imageAnalysisSeq += 1;
+        state.imageStatusText = "";
+        state.imageStatusIsError = false;
         if (!state.composerMobileOpen) {
           state.composerMobileOpen = true;
           syncComposerMobileState();
@@ -1890,6 +2173,7 @@ function handleClipboardPasteButtonClick(mode) {
         updateComposerMediaRow();
         syncComposerDraftBadge();
         showToast("已貼上剪貼簿圖片網址，按「＋ 加入清單」即可儲存");
+        handleAnalyzeDraftImage({ auto: true });
       }
       return;
     }
@@ -2002,6 +2286,9 @@ async function consumePendingWebShare() {
     renderMainShell();
     if (extractedUrl) {
       handleFetchUrlMeta(extractedUrl);
+    }
+    if (sharedFile) {
+      handleAnalyzeDraftImage({ auto: true });
     }
     showToast(sharedFile ? "已帶入分享的圖片" : "已帶入分享的商品資訊");
   } catch {
@@ -2160,12 +2447,26 @@ function bindGlobalEventsOnce() {
       return;
     }
 
+    if (target.id === "btn-analyze-draft-image") {
+      handleAnalyzeDraftImage({ auto: false });
+      return;
+    }
+
+    if (target.id === "btn-analyze-edit-image") {
+      handleAnalyzeEditImage();
+      return;
+    }
+
     if (target.id === "clear-draft-image") {
       revokeDraftPreview();
       state.draftImageFile = null;
       state.draftImagePreview = "";
       state.draftImageUrl = "";
       state.autoFilledMeta.imageUrl = "";
+      state.imageAnalysisSeq += 1;
+      state.imageAnalyzing = false;
+      state.imageStatusText = "";
+      state.imageStatusIsError = false;
       const fileEl = document.getElementById("draft-file");
       if (fileEl) fileEl.value = "";
       updateComposerMediaRow();
@@ -2290,9 +2591,8 @@ function bindGlobalEventsOnce() {
 
     if (target.dataset.pickCategory) {
       state.draftCategory = target.dataset.pickCategory;
-      document.querySelectorAll("[data-pick-category]").forEach((btn) => {
-        btn.setAttribute("aria-pressed", btn.dataset.pickCategory === state.draftCategory ? "true" : "false");
-      });
+      state.draftCategoryTouched = true;
+      syncDraftCategoryPickersDom();
       return;
     }
 
@@ -2360,6 +2660,10 @@ function bindGlobalEventsOnce() {
       state.editImagePreview = "";
       state.editImageUrl = "";
       state.removeEditImage = true;
+      state.editImageAnalysisSeq += 1;
+      state.editImageAnalyzing = false;
+      state.editImageStatusText = "";
+      state.editImageStatusIsError = false;
       updateEditMediaRow();
       return;
     }

@@ -19,7 +19,8 @@
 ├── supabase/
 │   ├── schema.sql              # 一鍵建表、RLS 權限與私有圖床 SQL
 │   └── functions/
-│       └── fetch-url-meta/     # Edge Function：貼網址自動抓取商品標題與封面圖
+│       ├── fetch-url-meta/     # Edge Function：貼網址自動抓取商品標題與封面圖
+│       └── analyze-product-image/ # Edge Function：貼圖自動 AI 辨識品名、分類、日幣價格與備註
 ├── web/                        # 零建置靜態前端（PWA + ES Modules）
 └── scraper/                    # Outlet 爬蟲（MK Shopify API + Coach Playwright）
 ```
@@ -64,6 +65,23 @@
 4. 確認右側設定中 **Enforce JWT Verification** 保持開啟（或預設即可，程式內也有雙重驗證登入狀態），點擊 **Deploy function** 即完成！
 
 *(進階補充：若習慣用 CLI，也可執行 `supabase functions deploy fetch-url-meta`)*
+
+### 步驟 6（選用）：部署 `analyze-product-image` Edge Function（貼圖 AI 自動辨識）
+> 若暫時略過此步驟，所有貼圖、拍照、上傳與儲存功能皆正常運作，只是不會自動辨識圖片文字。
+
+1. 前往 [Google AI Studio](https://aistudio.google.com/) 取得免費的 **Gemini API Key**。
+2. 在 Supabase Dashboard → **Edge Functions → Secrets** 新增一筆 Secret：
+   - Name：`GEMINI_API_KEY`
+   - Value：貼上你的 Gemini API Key
+   - （選填）如需指定模型，可新增 `GEMINI_MODEL`（預設為 `gemini-3.5-flash-lite`）
+3. 在 **Edge Functions** → **Deploy a new function** → **Via Editor**：
+   - Function 名稱務必填寫：**`analyze-product-image`**
+   - 打開本專案 `supabase/functions/analyze-product-image/index.ts`，全選貼入編輯器中。
+   - 保持 **Enforce JWT Verification** 開啟，點擊 **Deploy function** 即完成！
+4. **運作與隱私說明**：
+   - 在新增區貼上／選擇／拖曳／分享圖片後，會自動在背景呼叫 AI 辨識並補齊「商品名稱、分類、圖中明確標示的日幣價格與備註」（絕不會覆蓋你已手動輸入的文字）。
+   - 若勾選「**🔒 僅自己可見**」，不會自動送出圖片到雲端辨識，仍可由本人手動點選「AI 辨識」。
+   - 編輯視窗內也提供「AI 辨識」按鈕供手動補齊空白欄位。
 
 ---
 
@@ -183,6 +201,9 @@ python -m unittest discover -s tests -v
 
 ## 六、開發進度與近期更新
 
+- **2026-12-19｜貼圖 AI 自動辨識商品資訊（方案 A：Gemini Vision Edge Function）**
+  - **新增 `analyze-product-image` Edge Function**：透過 Supabase Secret `GEMINI_API_KEY` 呼叫 Gemini Interactions API（預設 `gemini-3.5-flash-lite`、`store: false` 避免雲端保留對話），支援前端壓縮圖 base64 與剪貼簿圖片網址（含 SSRF 防護），以 JSON Schema 結構化回傳繁體中文 `title`、`category`（限定為現有分類標籤）、圖中明確標示的 `price_jpy`（不猜測市價）與找貨 `note`。
+  - **前端自動補齊與防覆蓋保護**：新增區貼上／拍照／拖曳／分享圖片後自動於背景辨識並補齊空白或前次自動填入欄位（自動展開「更多細節」顯示辨識出的價格與備註，並同步觸發重複提醒與台幣試算）；勾選「🔒 僅自己可見」時不自動送出雲端，改由手動點擊「AI 辨識」；編輯視窗同步提供手動「AI 辨識」按鈕，並更新 Service Worker 快取版本（`jp-shop-shell-v14`）。
 - **2026-12-18｜價格異動縮圖比例修正與手機長清單瀏覽優化**
   - **直式縮圖與小皮件構圖修正**：修正價格異動 `.change-thumb-btn`（及購物清單 `.item-thumb-btn`）在 CSS Grid 隱式列高下撐開 MK 直式商品圖造成下半部被裁切的問題，改採 `position: relative`＋絕對定位 `object-fit: contain` 白底置中顯示，並套用 `.is-slg` 皮夾／卡夾特寫裁切與破圖 fallback。
   - **手機版長清單瀏覽與篩選升級**：手機版價格異動卡片重構為精簡橫排（縮圖＋精簡資訊＋右側 `＋清單`，單卡高度減半、單屏可瀏覽筆數翻倍）；新增「品項分類」篩選（支援中文別名搜尋）與排序（最新異動／降幅最大／價格低到高／價格高到低），手機端改為快速類型標籤（`全部／降價／補貨`）＋可收合篩選面板；加入分批載入（預設 30 筆，提供「載入更多異動」與「顯示全部」）與右下角浮動「回到頂部 ↑」按鈕，並更新 Service Worker 快取版本（`jp-shop-shell-v13`）。

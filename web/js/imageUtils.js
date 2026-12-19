@@ -89,6 +89,22 @@ export async function compressImageFile(file, maxEdge = 1000, quality = 0.82) {
   }
 }
 
+/**
+ * Convert a Blob/File to raw base64 string (without data URL prefix).
+ */
+export function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("圖片編碼失敗"));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export function extractClipboardImage(event) {
   const items = event.clipboardData?.items;
   if (!items) return null;

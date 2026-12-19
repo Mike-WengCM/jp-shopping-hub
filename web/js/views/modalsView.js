@@ -7,6 +7,14 @@ export function renderEditMediaRowHtml() {
   if (!it) return "";
   const preview = state.removeEditImage ? "" : (state.editImagePreview || getItemImageSrc(it));
   const canPaste = isClipboardReadSupported();
+  let statusHtml = "";
+  if (state.editImageAnalyzing) {
+    statusHtml = `<span class="composer-hint">AI 辨識圖片中...</span>`;
+  } else if (state.editImageStatusText) {
+    const cls = state.editImageStatusIsError ? "composer-meta-status is-error" : "composer-meta-status";
+    statusHtml = `<span class="${cls}">${escapeHtml(state.editImageStatusText)}</span>`;
+  }
+
   return `
     <label class="btn" for="edit-file">更換圖片</label>
     <input id="edit-file" type="file" accept="image/*" class="sr-only" />
@@ -18,9 +26,13 @@ export function renderEditMediaRowHtml() {
             <img src="${escapeHtml(preview)}" alt="商品圖" referrerpolicy="no-referrer" />
             <button type="button" class="preview-clear-btn" id="remove-edit-img" aria-label="移除圖片">×</button>
           </div>
+          <button type="button" class="btn btn-ai-scan" id="btn-analyze-edit-image" ${state.editImageAnalyzing ? "disabled" : ""}>
+            ${state.editImageAnalyzing ? "辨識中..." : "AI 辨識"}
+          </button>
         `
         : `<span class="composer-hint">無圖片</span>`
     }
+    ${statusHtml}
   `;
 }
 

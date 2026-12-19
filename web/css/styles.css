@@ -702,6 +702,18 @@ a.btn:focus-visible {
   color: var(--danger);
 }
 
+.btn-ai-scan {
+  padding: 6px 12px;
+  font-size: var(--text-sm);
+  color: var(--accent);
+  border-color: var(--accent);
+  background: transparent;
+}
+
+.btn-ai-scan:hover:not(:disabled) {
+  background: var(--accent-tint);
+}
+
 .offline-banner {
   margin-bottom: 14px;
   padding: 10px 14px;

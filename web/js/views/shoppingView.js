@@ -91,10 +91,17 @@ export function renderShoppingComposerMediaHtml() {
   const canPaste = isClipboardReadSupported();
   let statusHtml = "";
   if (state.metaFetching) {
-    statusHtml = `<span class="composer-hint">正在讀取網址商品資訊...</span>`;
+    statusHtml += `<span class="composer-hint">正在讀取網址商品資訊...</span>`;
   } else if (state.metaStatusText) {
     const cls = state.metaStatusIsError ? "composer-meta-status is-error" : "composer-meta-status";
-    statusHtml = `<span class="${cls}">${escapeHtml(state.metaStatusText)}</span>`;
+    statusHtml += `<span class="${cls}">${escapeHtml(state.metaStatusText)}</span>`;
+  }
+
+  if (state.imageAnalyzing) {
+    statusHtml += `<span class="composer-hint">AI 辨識圖片中...</span>`;
+  } else if (state.imageStatusText) {
+    const cls = state.imageStatusIsError ? "composer-meta-status is-error" : "composer-meta-status";
+    statusHtml += `<span class="${cls}">${escapeHtml(state.imageStatusText)}</span>`;
   }
 
   return `
@@ -103,7 +110,6 @@ export function renderShoppingComposerMediaHtml() {
     </label>
     <input id="draft-file" type="file" accept="image/*" class="sr-only" />
     ${canPaste ? `<button type="button" class="btn" id="btn-paste-draft-image">貼上圖片</button>` : ""}
-    ${statusHtml}
     ${
       previewSrc
         ? `
@@ -111,9 +117,13 @@ export function renderShoppingComposerMediaHtml() {
             <img src="${escapeHtml(previewSrc)}" alt="預覽圖" referrerpolicy="no-referrer" />
             <button type="button" class="preview-clear-btn" id="clear-draft-image" aria-label="移除圖片">×</button>
           </div>
+          <button type="button" class="btn btn-ai-scan" id="btn-analyze-draft-image" ${state.imageAnalyzing ? "disabled" : ""}>
+            ${state.imageAnalyzing ? "辨識中..." : "AI 辨識"}
+          </button>
         `
         : `<span class="composer-hint composer-hint-desktop">也可 Ctrl+V 貼圖或拖曳圖片至此</span>`
     }
+    ${statusHtml}
   `;
 }
 

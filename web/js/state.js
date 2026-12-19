@@ -119,6 +119,7 @@ export const state = {
   draftTrip: "",
   draftPrivate: false,
   draftExtraOpen: false,
+  draftCategoryTouched: false,
   draftImageFile: null,
   draftImagePreview: "",
   draftImageUrl: "",
@@ -127,7 +128,11 @@ export const state = {
   metaStatusIsError: false,
   metaRequestSeq: 0,
   lastFetchedMetaUrl: "",
-  autoFilledMeta: { title: "", imageUrl: "", priceJpy: "" },
+  imageAnalyzing: false,
+  imageStatusText: "",
+  imageStatusIsError: false,
+  imageAnalysisSeq: 0,
+  autoFilledMeta: { title: "", imageUrl: "", priceJpy: "", category: "", note: "" },
   savingDraft: false,
 
   // Outlet data
@@ -162,7 +167,11 @@ export const state = {
   editImageUrl: "",
   removeEditImage: false,
   editMetaFetching: false,
-  editAutoFilledMeta: { title: "", imageUrl: "", priceJpy: "" },
+  editImageAnalyzing: false,
+  editImageStatusText: "",
+  editImageStatusIsError: false,
+  editImageAnalysisSeq: 0,
+  editAutoFilledMeta: { title: "", imageUrl: "", priceJpy: "", category: "", note: "" },
   editDeleteConfirmArmed: false,
   savingEdit: false,
   lastFocusBeforeModal: null,
@@ -255,6 +264,7 @@ export function resetDraft() {
   state.draftQty = "1";
   state.draftNote = "";
   state.draftPrivate = false;
+  state.draftCategoryTouched = false;
   state.draftImageFile = null;
   state.draftImagePreview = "";
   state.draftImageUrl = "";
@@ -263,7 +273,11 @@ export function resetDraft() {
   state.metaStatusIsError = false;
   state.metaRequestSeq += 1;
   state.lastFetchedMetaUrl = "";
-  state.autoFilledMeta = { title: "", imageUrl: "", priceJpy: "" };
+  state.imageAnalyzing = false;
+  state.imageStatusText = "";
+  state.imageStatusIsError = false;
+  state.imageAnalysisSeq += 1;
+  state.autoFilledMeta = { title: "", imageUrl: "", priceJpy: "", category: "", note: "" };
 }
 
 export function resetSessionState() {
@@ -283,6 +297,11 @@ export function resetSessionState() {
   state.editImageUrl = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
+  state.editImageAnalyzing = false;
+  state.editImageStatusText = "";
+  state.editImageStatusIsError = false;
+  state.editImageAnalysisSeq += 1;
+  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "", category: "", note: "" };
   state.editDeleteConfirmArmed = false;
   state.savingEdit = false;
   state.savingDraft = false;
