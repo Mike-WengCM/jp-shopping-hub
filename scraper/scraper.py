@@ -233,7 +233,23 @@ def _coach_product_to_item(
     scraped_at: str,
 ) -> Product:
     """Convert one item from Coach /api/get-shop JSON into a Product instance."""
-    href = prod.get("url") or (prod.get("defaultColor") or {}).get("url") or ""
+    default_color = prod.get("defaultColor") or {}
+    colors = prod.get("colors") or []
+    selected_color = default_color
+    switched_color = False
+    if colors:
+        in_stock_colors = [c for c in colors if isinstance(c, dict) and bool(c.get("orderable"))]
+        in_stock = bool(in_stock_colors)
+        if in_stock and not (isinstance(default_color, dict) and bool(default_color.get("orderable"))):
+            selected_color = in_stock_colors[0]
+            switched_color = True
+    else:
+        in_stock = bool((prod.get("inventory") or {}).get("orderable", True))
+
+    if switched_color and isinstance(selected_color, dict) and selected_color.get("url"):
+        href = selected_color.get("url")
+    else:
+        href = prod.get("url") or (default_color.get("url") if isinstance(default_color, dict) else "") or ""
     product_url = urljoin(base_url, href) if href else ""
 
     prices = prod.get("prices") or (prod.get("defaultVariant") or {}).get("prices") or {}
@@ -248,13 +264,17 @@ def _coach_product_to_item(
     except (TypeError, ValueError):
         reg_int = None
 
-    colors = prod.get("colors") or []
-    if colors:
-        in_stock = any(bool(c.get("orderable")) for c in colors)
-    else:
-        in_stock = bool((prod.get("inventory") or {}).get("orderable", True))
-
     orig_str = format_jpy(reg_int) if reg_int and sale_int is not None and reg_int > sale_int else ""
+
+    image_url = ""
+    if switched_color and isinstance(selected_color, dict):
+        for key in ("media", "images", "image", "primaryImage"):
+            if key in selected_color:
+                image_url = _extract_image_src(selected_color[key], base_url)
+                if image_url:
+                    break
+    if not image_url:
+        image_url = _extract_coach_image_url(prod, base_url)
 
     return Product(
         brand=target.brand,
@@ -266,7 +286,7 @@ def _coach_product_to_item(
         original_price_str=orig_str,
         url=product_url,
         updated_at=scraped_at,
-        image_url=_extract_coach_image_url(prod, base_url),
+        image_url=image_url,
     )
 
 

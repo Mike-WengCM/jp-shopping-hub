@@ -2,6 +2,8 @@ import { isClipboardReadSupported } from "../imageUtils.js";
 import { canEditItemPrivacy, getAllCategories, getAllOwners, getItemImageSrc, state } from "../state.js";
 import { escapeHtml, formatJpy, formatTwd, safeExternalUrl } from "../utils.js";
 
+const CLOSE_ICON_SVG = `<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+
 export function renderEditMediaRowHtml() {
   const it = state.editingItem;
   if (!it) return "";
@@ -53,7 +55,7 @@ export function renderModals() {
         <div class="lightbox-card" role="dialog" aria-modal="true" aria-label="放大商品圖片">
           <div class="modal-header">
             <h2>${escapeHtml(lb.title)}</h2>
-            <button type="button" class="btn btn-ghost" id="close-lightbox">關閉</button>
+            <button type="button" class="btn btn-ghost modal-close-btn" id="close-lightbox" aria-label="關閉" title="關閉">${CLOSE_ICON_SVG}</button>
           </div>
           ${lb.src ? `<img src="${escapeHtml(lb.src)}" alt="${escapeHtml(lb.title)}" referrerpolicy="no-referrer" />` : `<div class="empty-state">此項目沒有圖片</div>`}
           ${
@@ -107,7 +109,7 @@ export function renderModals() {
         <div class="modal-card" id="edit-modal-card" role="dialog" aria-modal="true" aria-label="編輯商品">
           <div class="modal-header">
             <h2>編輯商品</h2>
-            <button type="button" class="btn btn-ghost" id="close-edit">取消</button>
+            <button type="button" class="btn btn-ghost modal-close-btn" id="close-edit" aria-label="關閉編輯" title="關閉">${CLOSE_ICON_SVG}</button>
           </div>
           <form id="edit-form">
             <div class="field-group">

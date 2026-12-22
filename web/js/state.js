@@ -152,6 +152,7 @@ export const state = {
   outletChangesItemType: "all",
   outletChangesSort: "default", // default | drop_pct | price_asc | price_desc
   outletChangesSearch: "",
+  outletChangesOnlyInStock: true,
   outletChangesFiltersMobileOpen: false,
   outletChangesVisibleLimit: 30,
   outletAddPrivate: false,
@@ -603,11 +604,39 @@ export function getOutletProductByUrl(rawUrl) {
   return state.outletProducts.find((p) => canonicalizeProductUrl(p.url) === key) || null;
 }
 
+export function getOutletChangeCurrentStatus(change) {
+  const matchedProd = getOutletProductByUrl(change?.url);
+  if (!matchedProd) {
+    return {
+      matchedProd: null,
+      status: "inactive",
+      label: "目前已下架",
+      isAvailable: false,
+    };
+  }
+  if (matchedProd.stock_status !== "有庫存") {
+    return {
+      matchedProd,
+      status: "out_of_stock",
+      label: "目前已缺貨",
+      isAvailable: false,
+    };
+  }
+  return {
+    matchedProd,
+    status: "in_stock",
+    label: "有庫存",
+    isAvailable: true,
+  };
+}
+
 export function getFilteredOutletChanges() {
   const kw = state.outletChangesSearch.trim().toLowerCase();
   const filtered = state.outletChanges.filter((c) => {
-    const matchedProd = getOutletProductByUrl(c.url);
+    const current = getOutletChangeCurrentStatus(c);
+    const matchedProd = current.matchedProd;
     const itemType = classifyOutletType(matchedProd || c);
+    if (state.outletChangesOnlyInStock && !current.isAvailable) return false;
     if (state.outletChangesBrand !== "all" && c.brand !== state.outletChangesBrand) return false;
     if (state.outletChangesType !== "all" && c.change_type !== state.outletChangesType) return false;
     if (state.outletChangesItemType !== "all" && itemType !== state.outletChangesItemType) return false;
@@ -645,7 +674,8 @@ export function hasActiveOutletChangesFilter() {
       state.outletChangesBrand !== "all" ||
       state.outletChangesType !== "all" ||
       state.outletChangesItemType !== "all" ||
-      state.outletChangesSort !== "default"
+      state.outletChangesSort !== "default" ||
+      !state.outletChangesOnlyInStock
   );
 }
 

@@ -5,7 +5,7 @@ import {
   getAddedOutletUrlSet,
   getFilteredOutletChanges,
   getFilteredOutletProducts,
-  getOutletProductByUrl,
+  getOutletChangeCurrentStatus,
   getOutletSyncEntries,
   hasActiveOutletChangesFilter,
   hasActiveOutletFilter,
@@ -15,6 +15,8 @@ import {
   canonicalizeProductUrl,
   escapeHtml,
   formatJpy,
+  formatTaipeiDateTime,
+  formatTaipeiShortDateTime,
   formatTwd,
   safeExternalUrl,
 } from "../utils.js";
@@ -32,6 +34,20 @@ const CHANGE_BADGE_CLASSES = {
   restock: "change-badge change-badge-restock",
   new: "change-badge change-badge-new",
 };
+
+function formatChangePriceDesc(c) {
+  if (c.old_price && c.new_price) {
+    if (c.old_price === c.new_price) {
+      return formatJpy(c.new_price);
+    }
+    const base = `${formatJpy(c.old_price)} → ${formatJpy(c.new_price)}`;
+    if (!c.diff_percent) return base;
+    if (c.change_type === "increase") return `${base} (+${c.diff_percent}%)`;
+    if (c.change_type === "drop") return `${base} (-${c.diff_percent}%)`;
+    return base;
+  }
+  return c.new_price_str || formatJpy(c.new_price) || "-";
+}
 
 function isSlgOutletItem(prod, itemType = classifyOutletType(prod)) {
   return (
@@ -129,7 +145,10 @@ export function renderOutletChangesResultsHtml() {
 
   const changes = getFilteredOutletChanges();
   if (changes.length === 0) {
-    return `<div class="empty-state">沒有符合篩選條件的異動紀錄，可點「清除篩選」查看全部。</div>`;
+    const emptyMsg = state.outletChangesOnlyInStock
+      ? "沒有符合篩選且目前有庫存的異動紀錄（可取消勾選「只看目前有庫存」查看已缺貨／下架的歷史紀錄，或點「清除篩選」）。"
+      : "沒有符合篩選條件的異動紀錄，可點「清除篩選」查看全部。";
+    return `<div class="empty-state">${emptyMsg}</div>`;
   }
 
   const jpyRate = state.settings.jpy_rate;
@@ -141,26 +160,35 @@ export function renderOutletChangesResultsHtml() {
   const desktopRows = visibleChanges
     .map((c) => {
       const extUrl = safeExternalUrl(c.url);
-      const matchedProd = getOutletProductByUrl(c.url);
+      const current = getOutletChangeCurrentStatus(c);
+      const matchedProd = current.matchedProd;
       const thumbUrl = safeExternalUrl(c.image_url || matchedProd?.image_url);
       const isSlg = isSlgOutletItem(matchedProd || c);
       const isAdded = addedUrlSet.has(canonicalizeProductUrl(c.url));
       const busyKey = `change:${c.id}`;
-      const label = CHANGE_LABELS[c.change_type] || c.change_type;
-      const badgeCls = CHANGE_BADGE_CLASSES[c.change_type] || "change-badge";
+      const isRestockStale = c.change_type === "restock" && !current.isAvailable;
+      const label = isRestockStale ? "曾補貨" : (CHANGE_LABELS[c.change_type] || c.change_type);
+      const badgeCls = isRestockStale
+        ? "change-badge change-badge-stale"
+        : (CHANGE_BADGE_CLASSES[c.change_type] || "change-badge");
+      const statusBadgeHtml = !current.isAvailable
+        ? `<span class="change-status-pill">${escapeHtml(current.label)}</span>`
+        : "";
       const twdHtml =
         typeof c.new_price === "number"
           ? `<div class="outlet-meta num">約 ${formatTwd(c.new_price, jpyRate)}</div>`
           : "";
-      const priceDesc =
-        c.old_price && c.new_price
-          ? `${formatJpy(c.old_price)} → ${formatJpy(c.new_price)}${c.diff_percent ? ` (${c.diff_percent}%)` : ""}`
-          : c.new_price_str || formatJpy(c.new_price) || "-";
+      const priceDesc = formatChangePriceDesc(c);
 
       return `
-        <tr>
-          <td class="num">${escapeHtml(String(c.recorded_at || "").slice(0, 16).replace("T", " "))}</td>
-          <td><span class="${badgeCls}">${escapeHtml(label)}</span></td>
+        <tr class="${current.isAvailable ? "" : "is-stale"}">
+          <td class="num">${escapeHtml(formatTaipeiDateTime(c.recorded_at))}</td>
+          <td>
+            <div class="change-badge-stack">
+              <span class="${badgeCls}">${escapeHtml(label)}</span>
+              ${statusBadgeHtml}
+            </div>
+          </td>
           <td>${escapeHtml(c.brand)}</td>
           <td>
             <div class="change-item-cell">
@@ -183,7 +211,7 @@ export function renderOutletChangesResultsHtml() {
           <td>
             <button
               type="button"
-              class="btn btn-compact ${isAdded ? "" : "btn-primary"}"
+              class="btn btn-compact ${isAdded || !current.isAvailable ? "" : "btn-primary"}"
               data-action="add-outlet-change"
               data-change-id="${escapeHtml(c.id)}"
               ${state.addingOutletUrl === busyKey ? "disabled" : ""}
@@ -197,27 +225,27 @@ export function renderOutletChangesResultsHtml() {
   const mobileCards = visibleChanges
     .map((c) => {
       const extUrl = safeExternalUrl(c.url);
-      const matchedProd = getOutletProductByUrl(c.url);
+      const current = getOutletChangeCurrentStatus(c);
+      const matchedProd = current.matchedProd;
       const thumbUrl = safeExternalUrl(c.image_url || matchedProd?.image_url);
       const isSlg = isSlgOutletItem(matchedProd || c);
       const isAdded = addedUrlSet.has(canonicalizeProductUrl(c.url));
       const busyKey = `change:${c.id}`;
-      const label = CHANGE_LABELS[c.change_type] || c.change_type;
-      const badgeCls = CHANGE_BADGE_CLASSES[c.change_type] || "change-badge";
+      const isRestockStale = c.change_type === "restock" && !current.isAvailable;
+      const label = isRestockStale ? "曾補貨" : (CHANGE_LABELS[c.change_type] || c.change_type);
+      const badgeCls = isRestockStale
+        ? "change-badge change-badge-stale"
+        : (CHANGE_BADGE_CLASSES[c.change_type] || "change-badge");
+      const statusBadgeHtml = !current.isAvailable
+        ? `<span class="change-status-pill">${escapeHtml(current.label)}</span>`
+        : "";
       const shortBrand = c.brand === "Michael Kors" ? "MK" : c.brand;
-      const rawTime = String(c.recorded_at || "").slice(5, 16).replace("T", " ").replace("-", "/");
-      const priceDesc =
-        c.old_price && c.new_price
-          ? `${formatJpy(c.old_price)} → ${formatJpy(c.new_price)}${c.diff_percent ? ` (-${c.diff_percent}%)` : ""}`
-          : c.new_price_str || formatJpy(c.new_price) || "-";
-      const formattedPriceDesc =
-        c.change_type === "increase" && c.old_price && c.new_price && c.diff_percent
-          ? `${formatJpy(c.old_price)} → ${formatJpy(c.new_price)} (+${c.diff_percent}%)`
-          : priceDesc;
+      const rawTime = formatTaipeiShortDateTime(c.recorded_at);
+      const formattedPriceDesc = formatChangePriceDesc(c);
       const twdText = typeof c.new_price === "number" ? `約 ${formatTwd(c.new_price, jpyRate)}` : "";
 
       return `
-        <article class="surface change-card">
+        <article class="surface change-card ${current.isAvailable ? "" : "is-stale"}">
           <button type="button" class="change-thumb-btn ${isSlg ? "is-slg" : ""}" data-action="change-lightbox" data-change-id="${escapeHtml(c.id)}" aria-label="放大查看 ${escapeHtml(c.name)}">
             ${
               thumbUrl
@@ -228,6 +256,7 @@ export function renderOutletChangesResultsHtml() {
           <div class="change-card-info">
             <div class="change-card-meta">
               <span class="${badgeCls}">${escapeHtml(label)}</span>
+              ${statusBadgeHtml}
               <span class="change-card-brand">${escapeHtml(shortBrand)}</span>
               <span class="change-card-time num">${escapeHtml(rawTime)}</span>
             </div>
@@ -241,7 +270,7 @@ export function renderOutletChangesResultsHtml() {
           </div>
           <button
             type="button"
-            class="btn btn-compact change-card-add ${isAdded ? "" : "btn-primary"}"
+            class="btn btn-compact change-card-add ${isAdded || !current.isAvailable ? "" : "btn-primary"}"
             data-action="add-outlet-change"
             data-change-id="${escapeHtml(c.id)}"
             ${state.addingOutletUrl === busyKey ? "disabled" : ""}
@@ -443,6 +472,12 @@ export function renderOutletTab() {
                 ${changesSecondaryFilterCount > 0 ? `篩選 (${changesSecondaryFilterCount})` : "篩選 / 排序"} ${state.outletChangesFiltersMobileOpen ? "▴" : "▾"}
               </button>
             </div>
+            <div class="filter-mobile-stock-row">
+              <label class="toggle-pill" for="outlet-changes-in-stock-mobile">
+                <input id="outlet-changes-in-stock-mobile" type="checkbox" ${state.outletChangesOnlyInStock ? "checked" : ""} />
+                <span>只看目前有庫存</span>
+              </label>
+            </div>
             <div class="filter-grid ${state.outletChangesFiltersMobileOpen ? "is-open" : ""}" id="outlet-changes-filter-grid">
               <select id="outlet-changes-type" class="select filter-select ${state.outletChangesType !== "all" ? "is-active" : ""}" aria-label="異動類型">
                 <option value="all" ${state.outletChangesType === "all" ? "selected" : ""}>全部異動</option>
@@ -469,7 +504,11 @@ export function renderOutletTab() {
                 <option value="price_desc" ${state.outletChangesSort === "price_desc" ? "selected" : ""}>價格由高到低</option>
               </select>
             </div>
-            <div class="filter-footer" id="outlet-changes-filter-footer" ${hasChangesFilter ? "" : "hidden"}>
+            <div class="filter-footer ${hasChangesFilter ? "has-reset" : ""}" id="outlet-changes-filter-footer">
+              <label class="toggle-pill filter-desktop-stock" for="outlet-changes-in-stock">
+                <input id="outlet-changes-in-stock" type="checkbox" ${state.outletChangesOnlyInStock ? "checked" : ""} />
+                <span>只看目前有庫存</span>
+              </label>
               <button
                 type="button"
                 id="btn-reset-outlet-changes-filters"

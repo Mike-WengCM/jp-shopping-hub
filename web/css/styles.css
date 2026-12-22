@@ -1204,7 +1204,8 @@ a.btn:focus-visible {
   color: var(--text-muted);
 }
 
-.filter-mobile-bar {
+.filter-mobile-bar,
+.filter-mobile-stock-row {
   display: none;
 }
 
@@ -1744,6 +1745,50 @@ body.modal-open {
   border: 1px solid var(--success-border);
 }
 
+.change-badge-stack {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.change-badge-stale {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.change-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  background: var(--danger-tint);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+  white-space: nowrap;
+}
+
+.change-card.is-stale {
+  opacity: 0.72;
+  background: var(--bg-subtle);
+}
+
+.change-card.is-stale .change-thumb-btn img {
+  filter: grayscale(0.45);
+}
+
+.data-table tr.is-stale {
+  opacity: 0.72;
+  background: var(--bg-subtle);
+}
+
+.data-table tr.is-stale .change-thumb-btn img {
+  filter: grayscale(0.45);
+}
+
 .change-badge-increase {
   background: var(--accent-tint);
   color: var(--accent);
@@ -1895,9 +1940,38 @@ body.modal-open {
   margin-bottom: 12px;
 }
 
+.lightbox-card .modal-header {
+  align-items: flex-start;
+}
+
+.lightbox-card .modal-header h2 {
+  padding-top: 4px;
+}
+
 .modal-header h2 {
   margin: 0;
   font-size: var(--text-heading);
+}
+
+.modal-close-btn {
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  flex-shrink: 0;
+  align-self: flex-start;
+  color: var(--text-muted);
+}
+
+.modal-close-btn:hover:not(:disabled) {
+  color: var(--text-main);
+}
+
+.modal-close-btn svg {
+  width: 18px;
+  height: 18px;
+  display: block;
 }
 
 .empty-state {
@@ -2104,6 +2178,16 @@ body.modal-open .scroll-top-btn {
     gap: 8px;
   }
 
+  .filter-mobile-stock-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+  }
+
+  .filter-footer:not(.has-reset) {
+    display: none;
+  }
+
   .filter-grid {
     display: none;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2123,7 +2207,7 @@ body.modal-open .scroll-top-btn {
   }
 
   .outlet-subbar .nav-segmented {
-    flex: 1 1 auto;
+    flex: 1 1 100%;
   }
 
   .outlet-subbar .nav-tab {
@@ -2132,8 +2216,20 @@ body.modal-open .scroll-top-btn {
     text-align: center;
   }
 
+  .outlet-subbar-controls {
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .outlet-private-toggle,
+  .outlet-owner-control .select-compact {
+    min-height: 38px;
+  }
+
   .outlet-owner-control {
-    margin-left: auto;
+    margin-left: 0;
   }
 
   .shopping-grid {

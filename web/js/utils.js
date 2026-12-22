@@ -56,6 +56,41 @@ export function formatTwd(jpyAmount, jpyRate = 0.215) {
   return `NT$${Math.round(jpyAmount * rate).toLocaleString("en-US")}`;
 }
 
+function getTaipeiDateParts(rawTs) {
+  const s = String(rawTs || "").trim();
+  if (!s) return null;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== "literal") map[p.type] = p.value;
+  }
+  if (!map.year || !map.month || !map.day || !map.hour || !map.minute) return null;
+  if (map.hour === "24") map.hour = "00";
+  return map;
+}
+
+export function formatTaipeiDateTime(rawTs) {
+  const p = getTaipeiDateParts(rawTs);
+  if (!p) return String(rawTs || "").slice(0, 16).replace("T", " ");
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+}
+
+export function formatTaipeiShortDateTime(rawTs) {
+  const p = getTaipeiDateParts(rawTs);
+  if (!p) return String(rawTs || "").slice(5, 16).replace("T", " ").replace("-", "/");
+  return `${p.month}/${p.day} ${p.hour}:${p.minute}`;
+}
+
 export function showToast(message, isError = false) {
   const container = document.getElementById("toast-container");
   if (!container) return;

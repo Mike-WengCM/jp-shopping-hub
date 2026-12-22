@@ -21,6 +21,7 @@ import {
   getFilteredOutletProducts,
   getFilteredShoppingItems,
   getItemImageSrc,
+  getOutletChangeCurrentStatus,
   getOutletProductByUrl,
   hasActiveOutletChangesFilter,
   hasActiveOutletFilter,
@@ -1945,7 +1946,10 @@ function updateOutletChangesResults() {
   const btn = document.getElementById("btn-reset-outlet-changes-filters");
   if (btn) btn.hidden = !active;
   const footer = document.getElementById("outlet-changes-filter-footer");
-  if (footer) footer.hidden = !active;
+  if (footer) {
+    footer.hidden = false;
+    footer.classList.toggle("has-reset", active);
+  }
   syncFilterSelectActiveStates();
   syncOutletChangesMobileFilterUi();
 }
@@ -1956,6 +1960,7 @@ function resetOutletChangesFilters() {
   state.outletChangesType = "all";
   state.outletChangesItemType = "all";
   state.outletChangesSort = "default";
+  state.outletChangesOnlyInStock = true;
   state.outletChangesVisibleLimit = 30;
   const map = {
     "outlet-changes-search": "",
@@ -1967,6 +1972,10 @@ function resetOutletChangesFilters() {
   for (const [id, val] of Object.entries(map)) {
     const el = document.getElementById(id);
     if (el) el.value = val;
+  }
+  for (const cbId of ["outlet-changes-in-stock", "outlet-changes-in-stock-mobile"]) {
+    const stockCb = document.getElementById(cbId);
+    if (stockCb) stockCb.checked = true;
   }
   updateOutletChangesResults();
 }
@@ -2731,16 +2740,19 @@ function bindGlobalEventsOnce() {
     if (action === "change-lightbox") {
       const ch = state.outletChanges.find((c) => String(c.id) === String(target.dataset.changeId));
       if (!ch) return;
-      const matched = getOutletProductByUrl(ch.url);
+      const current = getOutletChangeCurrentStatus(ch);
+      const matched = current.matchedProd;
       const priceText =
         ch.old_price && ch.new_price
-          ? `${formatJpy(ch.old_price)} → ${formatJpy(ch.new_price)}`
+          ? (ch.old_price === ch.new_price
+              ? formatJpy(ch.new_price)
+              : `${formatJpy(ch.old_price)} → ${formatJpy(ch.new_price)}`)
           : ch.new_price_str || formatJpy(ch.new_price) || "";
       state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       state.lightbox = {
         src: safeExternalUrl(ch.image_url || matched?.image_url),
         title: `${ch.brand}｜${ch.name}`,
-        note: [priceText, ch.stock_status || matched?.stock_status].filter(Boolean).join(" · "),
+        note: [priceText, current.label].filter(Boolean).join(" · "),
         url: ch.url || matched?.url,
       };
       renderModalRoot();
@@ -3015,6 +3027,14 @@ function bindGlobalEventsOnce() {
     } else if (el.id === "outlet-changes-item-type") {
       state.outletChangesItemType = el.value;
       state.outletChangesVisibleLimit = 30;
+      updateOutletChangesResults();
+    } else if (el.id === "outlet-changes-in-stock" || el.id === "outlet-changes-in-stock-mobile") {
+      state.outletChangesOnlyInStock = el.checked;
+      state.outletChangesVisibleLimit = 30;
+      const other = document.getElementById(
+        el.id === "outlet-changes-in-stock" ? "outlet-changes-in-stock-mobile" : "outlet-changes-in-stock"
+      );
+      if (other) other.checked = el.checked;
       updateOutletChangesResults();
     } else if (el.id === "outlet-changes-sort") {
       state.outletChangesSort = el.value;
