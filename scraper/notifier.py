@@ -22,8 +22,13 @@ TELEGRAM_MAX_LEN = 4000
 DISCORD_MAX_LEN = 1900
 
 
-def _stock_tag(stock_status: str) -> str:
-    return "[缺貨] " if stock_status == "缺貨" else ""
+def _stock_tag(stock_status: str, color_label: str = "") -> str:
+    parts = []
+    if stock_status == "缺貨":
+        parts.append("[缺貨]")
+    if color_label:
+        parts.append(f"[{color_label}]")
+    return (" ".join(parts) + " ") if parts else ""
 
 
 def _match_watch_item(watch: WatchItem, products: list[Product]) -> list[Product]:
@@ -73,6 +78,8 @@ def _build_report_lines(
     discovered_promos: list[dict[str, str]] | None = None,
     watchlist: list[WatchItem] | None = None,
     title_label: str = "",
+    incomplete_targets: list[ScrapeTarget] | None = None,
+    deactivation_warning: str = "",
 ) -> list[str]:
     """Build report lines shared by Telegram and Discord notifications."""
     now_str = now_taipei_str("%Y-%m-%d %H:%M")
@@ -105,12 +112,13 @@ def _build_report_lines(
                 lines.append(f"• [未在目前清單中找到] {w.label}")
                 continue
             for p in matched[:3]:
-                tag = _stock_tag(p.stock_status)
+                tag = _stock_tag(p.stock_status, p.color_stock_label)
                 change = p.price_change or "無變動"
                 orig = f" (原價 {p.original_price_str})" if p.original_price_str else ""
+                promo = f"｜{p.promo_note}" if p.promo_note else ""
                 lines.append(
                     f"• {tag}[{p.brand}] {p.name}\n"
-                    f"  現在價格: {p.sale_price_str}{orig}｜變動: {change}\n"
+                    f"  現在價格: {p.sale_price_str}{orig}{promo}｜變動: {change}\n"
                     f"  {p.url}"
                 )
 
@@ -134,6 +142,14 @@ def _build_report_lines(
             lines.append(f"• {tag}[{item.brand}] {item.name} — 現在價格: {item.new_price_str}\n  {item.url}")
         if len(report.new_items) > 5:
             lines.append(f"  ...其餘 {len(report.new_items) - 5} 件請查看 Google 試算表或 CSV。")
+
+    if incomplete_targets:
+        lines.append("\n⚠️ 以下監控網址僅抓到部分分頁（已自動略過該分類下架標記）：")
+        for t in incomplete_targets:
+            lines.append(f"  - [{t.brand} / {t.category}] {t.url}")
+
+    if deactivation_warning:
+        lines.append(f"\n🛡️ 下架安全閥已觸發：{deactivation_warning}")
 
     if empty_targets:
         lines.append("\n⚠️ 以下監控網址未抓到商品（可能活動已結束或下架，請確認是否從「監控網址」移除）：")
@@ -194,10 +210,21 @@ def build_telegram_messages(
     discovered_promos: list[dict[str, str]] | None = None,
     watchlist: list[WatchItem] | None = None,
     title_label: str = "",
+    incomplete_targets: list[ScrapeTarget] | None = None,
+    deactivation_warning: str = "",
 ) -> list[str]:
     """Build one or more Telegram messages respecting the 4096-char limit."""
     return _chunk_lines(
-        _build_report_lines(products, report, empty_targets, discovered_promos, watchlist, title_label),
+        _build_report_lines(
+            products,
+            report,
+            empty_targets,
+            discovered_promos,
+            watchlist,
+            title_label,
+            incomplete_targets=incomplete_targets,
+            deactivation_warning=deactivation_warning,
+        ),
         TELEGRAM_MAX_LEN,
     )
 
@@ -209,10 +236,21 @@ def build_discord_messages(
     discovered_promos: list[dict[str, str]] | None = None,
     watchlist: list[WatchItem] | None = None,
     title_label: str = "",
+    incomplete_targets: list[ScrapeTarget] | None = None,
+    deactivation_warning: str = "",
 ) -> list[str]:
     """Build one or more Discord messages respecting the 2000-char limit."""
     return _chunk_lines(
-        _build_report_lines(products, report, empty_targets, discovered_promos, watchlist, title_label),
+        _build_report_lines(
+            products,
+            report,
+            empty_targets,
+            discovered_promos,
+            watchlist,
+            title_label,
+            incomplete_targets=incomplete_targets,
+            deactivation_warning=deactivation_warning,
+        ),
         DISCORD_MAX_LEN,
     )
 
@@ -322,12 +360,23 @@ def send_telegram_notification(
     discovered_promos: list[dict[str, str]] | None = None,
     watchlist: list[WatchItem] | None = None,
     title_label: str = "",
+    incomplete_targets: list[ScrapeTarget] | None = None,
+    deactivation_warning: str = "",
 ) -> bool:
     """Send scrape summary and price alerts via Telegram Bot API."""
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         logger.info("未設定 TELEGRAM_BOT_TOKEN 或 TELEGRAM_CHAT_ID，跳過 Telegram 通知。")
         return False
-    messages = build_telegram_messages(products, report, empty_targets, discovered_promos, watchlist, title_label)
+    messages = build_telegram_messages(
+        products,
+        report,
+        empty_targets,
+        discovered_promos,
+        watchlist,
+        title_label,
+        incomplete_targets=incomplete_targets,
+        deactivation_warning=deactivation_warning,
+    )
     return _send_telegram_texts(messages)
 
 
@@ -338,13 +387,36 @@ def send_discord_notification(
     discovered_promos: list[dict[str, str]] | None = None,
     watchlist: list[WatchItem] | None = None,
     title_label: str = "",
+    incomplete_targets: list[ScrapeTarget] | None = None,
+    deactivation_warning: str = "",
 ) -> bool:
     """Send scrape summary and price alerts via Discord Webhook."""
     if not DISCORD_WEBHOOK_URL:
         logger.info("未設定 DISCORD_WEBHOOK_URL，跳過 Discord 通知。")
         return False
-    messages = build_discord_messages(products, report, empty_targets, discovered_promos, watchlist, title_label)
+    messages = build_discord_messages(
+        products,
+        report,
+        empty_targets,
+        discovered_promos,
+        watchlist,
+        title_label,
+        incomplete_targets=incomplete_targets,
+        deactivation_warning=deactivation_warning,
+    )
     return _send_discord_texts(messages)
+
+
+def send_warning_notification(title: str, message: str) -> None:
+    """Best-effort warning alert to Telegram and Discord (e.g. stale brand sync or safety breaker)."""
+    text = (
+        f"⚠️ Outlet 監控提醒 – {title} ({now_taipei_str('%Y-%m-%d %H:%M')})\n"
+        f"{message[:1200]}"
+    )
+    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+        _send_telegram_texts(_chunk_lines([text], TELEGRAM_MAX_LEN))
+    if DISCORD_WEBHOOK_URL:
+        _send_discord_texts(_chunk_lines([text], DISCORD_MAX_LEN))
 
 
 def send_error_notification(brand_label: str, error_msg: str) -> None:

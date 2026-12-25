@@ -1,9 +1,12 @@
+from datetime import timedelta
 import unittest
 from unittest.mock import MagicMock
 
+from config import ScrapeTarget
 from models import Product
 from price_tracker import PriceChangeItem, PriceDiffReport
 from supabase_uploader import SupabaseUploader
+from utils import now_taipei
 
 
 class SupabaseUploaderTests(unittest.TestCase):
@@ -132,6 +135,172 @@ class SupabaseUploaderTests(unittest.TestCase):
         self.assertEqual(session.get.call_count, 2)
         self.assertEqual(session.get.call_args_list[0].kwargs["params"]["offset"], "0")
         self.assertEqual(session.get.call_args_list[1].kwargs["params"]["offset"], "1000")
+
+    def test_skips_deactivation_for_incomplete_targets_and_failed_watched_keys(self):
+        session = MagicMock()
+        get_resp = MagicMock()
+        get_resp.json.return_value = [
+            {"url_key": "https://japan.coachoutlet.com/products/bag-1", "category": "Men's Handbags"},
+            {"url_key": "https://japan.coachoutlet.com/products/wallet-1", "category": "Men's Wallets"},
+            {"url_key": "https://japan.coachoutlet.com/products/watched-1", "category": "關注商品直抓"},
+            {"url_key": "https://japan.coachoutlet.com/products/old-bag", "category": "Men's Handbags"},
+        ]
+        session.get.return_value = get_resp
+        session.post.return_value = MagicMock(status_code=201)
+        session.patch.return_value = MagicMock(status_code=204)
+
+        uploader = SupabaseUploader("https://demo.supabase.co", "service-secret", session=session)
+        incomplete = [ScrapeTarget("Coach", "Men's Wallets", "https://japan.coachoutlet.com/shop/mens/wallets", "coach")]
+        products = [
+            Product(
+                brand="Coach",
+                category="Men's Handbags",
+                name="Bag 1",
+                stock_status="有庫存",
+                sale_price_str="¥20,000",
+                sale_price=20000,
+                original_price_str="",
+                url="https://japan.coachoutlet.com/products/bag-1",
+                updated_at="2026-12-25 12:00:00",
+            )
+        ]
+        uploader.sync_run(
+            products,
+            PriceDiffReport(is_first_run=False, total_count=1),
+            "coach",
+            incomplete_targets=incomplete,
+            failed_watched_keys={"https://japan.coachoutlet.com/products/watched-1"},
+        )
+        self.assertEqual(session.patch.call_count, 1)
+        patched_param = session.patch.call_args_list[0].kwargs["params"]["url_key"]
+        self.assertIn("old-bag", patched_param)
+        self.assertNotIn("wallet-1", patched_param)
+        self.assertNotIn("watched-1", patched_param)
+
+    def test_safety_breaker_blocks_mass_deactivation(self):
+        session = MagicMock()
+        get_resp = MagicMock()
+        get_resp.json.return_value = [
+            {"url_key": f"https://www.michaelkorsoutlet.jp/products/p-{i}", "category": "Men's Bags"}
+            for i in range(10)
+        ]
+        session.get.return_value = get_resp
+        session.post.return_value = MagicMock(status_code=201)
+
+        uploader = SupabaseUploader("https://demo.supabase.co", "service-secret", session=session)
+        products = [
+            Product(
+                brand="Michael Kors",
+                category="Men's Bags",
+                name="P0",
+                stock_status="有庫存",
+                sale_price_str="¥10,000",
+                sale_price=10000,
+                original_price_str="",
+                url="https://www.michaelkorsoutlet.jp/products/p-0",
+                updated_at="2026-12-25 12:00:00",
+            )
+        ]
+        uploader.sync_run(products, PriceDiffReport(is_first_run=False, total_count=1), "mk")
+        self.assertEqual(session.patch.call_count, 0)
+        self.assertIn("9/10", uploader.last_deactivation_warning)
+
+    def test_upsert_falls_back_when_optional_columns_missing(self):
+        session = MagicMock()
+        get_resp = MagicMock()
+        get_resp.json.return_value = []
+        session.get.return_value = get_resp
+
+        missing_col_resp = MagicMock()
+        missing_col_resp.status_code = 400
+        missing_col_resp.text = '{"code":"PGRST204","message":"Could not find the \'available_colors\' column"}'
+        ok_resp = MagicMock()
+        ok_resp.status_code = 201
+        session.post.side_effect = [missing_col_resp, ok_resp]
+
+        uploader = SupabaseUploader("https://demo.supabase.co", "service-secret", session=session)
+        products = [
+            Product(
+                brand="Coach",
+                category="Men's Handbags",
+                name="Bag 1",
+                stock_status="有庫存",
+                sale_price_str="¥20,000",
+                sale_price=20000,
+                original_price_str="",
+                url="https://japan.coachoutlet.com/products/bag-1",
+                updated_at="2026-12-25 12:00:00",
+                available_colors=2,
+                total_colors=3,
+                promo_note="額外 20% OFF",
+            )
+        ]
+        ok = uploader.sync_run(products, PriceDiffReport(is_first_run=False, total_count=1), "coach")
+        self.assertTrue(ok)
+        self.assertEqual(session.post.call_count, 2)
+        retry_row = session.post.call_args_list[1].kwargs["json"][0]
+        self.assertNotIn("available_colors", retry_row)
+        self.assertNotIn("total_colors", retry_row)
+        self.assertNotIn("promo_note", retry_row)
+
+    def test_load_price_history_and_latest_synced_at(self):
+        recent = (now_taipei() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+        old = (now_taipei() - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+        session = MagicMock()
+        resp = MagicMock()
+        resp.json.return_value = [
+            {
+                "url_key": "https://japan.coachoutlet.com/products/a",
+                "brand": "Coach",
+                "category": "Men's Handbags",
+                "name": "A",
+                "stock_status": "有庫存",
+                "sale_price": 20000,
+                "sale_price_str": "¥20,000",
+                "original_price_str": "",
+                "is_active": True,
+                "updated_at": old,
+                "synced_at": "2026-12-25T04:00:00+00:00",
+            },
+            {
+                "url_key": "https://japan.coachoutlet.com/products/b",
+                "brand": "Coach",
+                "category": "Men's Handbags",
+                "name": "B",
+                "stock_status": "缺貨",
+                "sale_price": 15000,
+                "sale_price_str": "¥15,000",
+                "original_price_str": "",
+                "is_active": False,
+                "updated_at": recent,
+            },
+            {
+                "url_key": "https://japan.coachoutlet.com/products/c",
+                "brand": "Coach",
+                "category": "Men's Handbags",
+                "name": "C",
+                "stock_status": "缺貨",
+                "sale_price": 10000,
+                "sale_price_str": "¥10,000",
+                "original_price_str": "",
+                "is_active": False,
+                "updated_at": old,
+            },
+        ]
+        session.get.return_value = resp
+        uploader = SupabaseUploader("https://demo.supabase.co", "service-secret", session=session)
+
+        hist = uploader.load_price_history("coach", retention_days=14)
+        self.assertIsNotNone(hist)
+        assert hist is not None
+        self.assertIn("https://japan.coachoutlet.com/products/a", hist)
+        self.assertIn("https://japan.coachoutlet.com/products/b", hist)
+        self.assertNotIn("https://japan.coachoutlet.com/products/c", hist)
+
+        latest = uploader.get_brand_latest_synced_at("coach")
+        self.assertIsNotNone(latest)
+        assert latest is not None
+        self.assertEqual(latest.hour, 12)
 
 
 if __name__ == "__main__":

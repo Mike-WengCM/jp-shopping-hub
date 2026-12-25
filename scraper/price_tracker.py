@@ -54,12 +54,20 @@ class PriceDiffReport:
 def _parse_timestamp(ts: object) -> datetime | None:
     if not isinstance(ts, str) or not ts.strip():
         return None
+    raw = ts.strip()
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
-            return datetime.strptime(ts.strip(), fmt).replace(tzinfo=TZ_TAIPEI)
+            return datetime.strptime(raw, fmt).replace(tzinfo=TZ_TAIPEI)
         except ValueError:
             continue
-    return None
+    try:
+        iso = raw.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=TZ_TAIPEI)
+        return dt.astimezone(TZ_TAIPEI)
+    except ValueError:
+        return None
 
 
 def load_price_history(history_path: Path) -> dict[str, dict]:
@@ -97,6 +105,9 @@ def _product_to_history_entry(item: Product) -> dict:
         "price_num": item.sale_price,
         "price_str": item.sale_price_str,
         "original_price_str": item.original_price_str,
+        "available_colors": item.available_colors,
+        "total_colors": item.total_colors,
+        "promo_note": item.promo_note,
         "updated_at": item.updated_at,
     }
 
@@ -106,15 +117,18 @@ def save_price_history(
     history_path: Path,
     previous: dict[str, dict] | None = None,
     empty_targets: list[ScrapeTarget] | None = None,
+    incomplete_targets: list[ScrapeTarget] | None = None,
     retention_days: int = DEFAULT_RETENTION_DAYS,
 ) -> None:
-    """Persist product prices keyed by canonical URL, retaining recently seen or failed-target items."""
+    """Persist product prices keyed by canonical URL, retaining recently seen or failed/incomplete items."""
     history: dict[str, dict] = {}
-    empty_categories = {t.category for t in (empty_targets or [])}
+    protected_categories = {t.category for t in (empty_targets or [])} | {
+        t.category for t in (incomplete_targets or [])
+    }
     cutoff = now_taipei() - timedelta(days=retention_days)
 
     for key, entry in (previous or {}).items():
-        if entry.get("category") in empty_categories:
+        if entry.get("category") in protected_categories:
             history[key] = entry
             continue
         updated_dt = _parse_timestamp(entry.get("updated_at"))
@@ -132,12 +146,24 @@ def save_price_history(
 
 def compare_and_update_prices(
     products: list[Product],
-    history_path: Path,
+    history_path: Path | None,
     empty_targets: list[ScrapeTarget] | None = None,
+    incomplete_targets: list[ScrapeTarget] | None = None,
     retention_days: int = DEFAULT_RETENTION_DAYS,
+    previous_override: dict[str, dict] | None = None,
+    persist_local: bool = True,
 ) -> PriceDiffReport:
-    """Compare current products with saved history, annotate each product, and save new state."""
-    previous = load_price_history(history_path)
+    """Compare current products with previous history, annotate each product, and optionally save local JSON."""
+    if previous_override is not None:
+        previous = {
+            canonical_url(k): v
+            for k, v in previous_override.items()
+            if isinstance(k, str) and isinstance(v, dict) and canonical_url(k)
+        }
+    elif history_path is not None:
+        previous = load_price_history(history_path)
+    else:
+        previous = {}
     is_first_run = len(previous) == 0
 
     report = PriceDiffReport(is_first_run=is_first_run, total_count=len(products))
@@ -239,11 +265,13 @@ def compare_and_update_prices(
     report.price_drops.sort(key=lambda c: (c.diff_percent, c.diff_amount), reverse=True)
     report.price_increases.sort(key=lambda c: (c.diff_percent, c.diff_amount), reverse=True)
 
-    save_price_history(
-        products,
-        history_path,
-        previous=previous,
-        empty_targets=empty_targets,
-        retention_days=retention_days,
-    )
+    if persist_local and history_path is not None:
+        save_price_history(
+            products,
+            history_path,
+            previous=previous,
+            empty_targets=empty_targets,
+            incomplete_targets=incomplete_targets,
+            retention_days=retention_days,
+        )
     return report

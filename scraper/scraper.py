@@ -1,9 +1,12 @@
 """Coach Outlet JP scraper using Playwright (API-first with DOM fallback)."""
 
+import html
 import json
 import random
+import re
 import time
-from urllib.parse import urljoin, urlparse
+import xml.etree.ElementTree as ET
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from playwright.sync_api import (
     Error as PlaywrightError,
@@ -226,6 +229,156 @@ def _extract_coach_image_url(prod: dict, base_url: str) -> str:
     return ""
 
 
+COACH_API_PAGE_SIZE = 200
+BLOCKED_RESOURCE_TYPES = frozenset({"image", "font", "media"})
+PROMO_CALLOUT_KEYWORDS = ("%", "off", "割引", "クーポン", "セール", "限定")
+
+
+def _abort_heavy_resources(route) -> None:
+    """Block heavy non-essential media/font/image requests while keeping JS/CSS intact for Akamai."""
+    if route.request.resource_type in BLOCKED_RESOURCE_TYPES:
+        route.abort()
+    else:
+        route.continue_()
+
+
+def _to_price_int(value: object) -> int | None:
+    """Convert numeric or dict ({value: ...}) price values to int."""
+    if isinstance(value, dict):
+        value = value.get("value")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = int(float(str(value).replace(",", "").strip()))
+        return num if num >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _norm_variant_id(raw: object) -> str:
+    return re.sub(r"[\s\-]+", "", str(raw or "")).upper()
+
+
+def _strip_html(raw: str) -> str:
+    text = re.sub(r"<[^>]+>", " ", raw or "")
+    text = html.unescape(text)
+    return " ".join(text.split()).strip()
+
+
+def _extract_promo_callout_text(prod: dict) -> str:
+    """Extract meaningful extra-discount callout text from Coach promo fields, ignoring generic labels."""
+    sources = []
+    promo_pdp = prod.get("promoPDP")
+    if isinstance(promo_pdp, dict):
+        sources.extend(promo_pdp.get("promoCallOut") or [])
+    picked = prod.get("pickedProps")
+    if isinstance(picked, dict):
+        pdata = picked.get("promotionData")
+        if isinstance(pdata, dict):
+            sources.extend(pdata.get("promoCallOutPLP") or [])
+            sources.extend(pdata.get("promoCallOut") or [])
+    promo_plp = prod.get("promoPLP")
+    if isinstance(promo_plp, list):
+        sources.extend(promo_plp)
+
+    for entry in sources:
+        raw_text = ""
+        if isinstance(entry, str):
+            raw_text = entry
+        elif isinstance(entry, dict):
+            msg = entry.get("call-out-message")
+            if isinstance(msg, dict):
+                content = msg.get("content")
+                if isinstance(content, dict):
+                    raw_text = str(content.get("text") or content.get("spanText") or "")
+            if not raw_text:
+                raw_text = str(entry.get("promoCallOut") or entry.get("text") or "")
+        clean = _strip_html(raw_text)
+        if not clean or clean.upper() == "OUTLET PRICE":
+            continue
+        lower = clean.lower()
+        if any(kw in lower for kw in PROMO_CALLOUT_KEYWORDS):
+            return clean[:60]
+    return ""
+
+
+def _pick_coach_promo_pricing(prod: dict, selected_color: object) -> dict | None:
+    """Select the most specific Coach promoPricing entry for the chosen color."""
+    target_keys: set[str] = set()
+    if isinstance(selected_color, dict):
+        for k in ("vgId", "id"):
+            norm = _norm_variant_id(selected_color.get(k))
+            if norm:
+                target_keys.add(norm)
+        master_id = _norm_variant_id(selected_color.get("masterId"))
+        color_id = _norm_variant_id(selected_color.get("id"))
+        if master_id and color_id:
+            target_keys.add(f"{master_id}{color_id}")
+
+    variants_on_sale = prod.get("variantsOnSale")
+    if isinstance(variants_on_sale, list) and target_keys:
+        for entry in variants_on_sale:
+            if not isinstance(entry, dict):
+                continue
+            eid = _norm_variant_id(entry.get("id"))
+            if eid and eid in target_keys and isinstance(entry.get("price"), dict):
+                return entry["price"]
+
+    for candidate in (
+        prod.get("promotionPrice"),
+        (prod.get("promoPDP") or {}).get("promoPricing") if isinstance(prod.get("promoPDP"), dict) else None,
+        (prod.get("masterPromotionPrice") or {}).get("price")
+        if isinstance(prod.get("masterPromotionPrice"), dict)
+        else None,
+    ):
+        if isinstance(candidate, list) and candidate and isinstance(candidate[0], dict):
+            return candidate[0]
+        if isinstance(candidate, dict):
+            return candidate
+    return None
+
+
+def _extract_coach_pricing(
+    prod: dict,
+    selected_color: object,
+) -> tuple[int | None, int | None, str]:
+    """Extract (effective_sale_int, regular_int, promo_note) from Coach /api/get-shop product JSON."""
+    prices = prod.get("prices") or (prod.get("defaultVariant") or {}).get("prices") or {}
+    sale_int = _to_price_int(prices.get("currentPrice"))
+    reg_int = _to_price_int(prices.get("regularPrice"))
+    promo_note = ""
+
+    promo_obj = _pick_coach_promo_pricing(prod, selected_color)
+    if isinstance(promo_obj, dict):
+        list_val = _to_price_int(promo_obj.get("list"))
+        sales_val = _to_price_int(promo_obj.get("sales"))
+        promo_val = _to_price_int(promo_obj.get("promotionalPrice"))
+        promo_pct = _to_price_int(promo_obj.get("promotionDiscPercent"))
+
+        if list_val and (reg_int is None or list_val > reg_int):
+            reg_int = list_val
+        if sales_val is not None and sale_int is None:
+            sale_int = sales_val
+
+        base_sale = sales_val if sales_val is not None else sale_int
+        if promo_val and promo_val > 0 and (base_sale is None or promo_val < base_sale):
+            sale_int = promo_val
+            if reg_int is None or reg_int <= sale_int:
+                reg_int = base_sale if (base_sale and base_sale > sale_int) else reg_int
+            pct_label = f"額外 {promo_pct}% OFF" if promo_pct and promo_pct > 0 else "額外折扣"
+            if base_sale and reg_int and reg_int > base_sale:
+                promo_note = f"{pct_label}（原特價 {format_jpy(base_sale)}）"
+            else:
+                promo_note = pct_label
+        elif promo_pct and promo_pct > 0:
+            promo_note = f"額外 {promo_pct}% OFF"
+
+    if not promo_note:
+        promo_note = _extract_promo_callout_text(prod)
+
+    return sale_int, reg_int, promo_note
+
+
 def _coach_product_to_item(
     prod: dict,
     target: ScrapeTarget,
@@ -234,11 +387,16 @@ def _coach_product_to_item(
 ) -> Product:
     """Convert one item from Coach /api/get-shop JSON into a Product instance."""
     default_color = prod.get("defaultColor") or {}
-    colors = prod.get("colors") or []
+    color_dicts = [c for c in (prod.get("colors") or []) if isinstance(c, dict)]
     selected_color = default_color
     switched_color = False
-    if colors:
-        in_stock_colors = [c for c in colors if isinstance(c, dict) and bool(c.get("orderable"))]
+    available_colors: int | None = None
+    total_colors: int | None = None
+
+    if color_dicts:
+        in_stock_colors = [c for c in color_dicts if bool(c.get("orderable"))]
+        available_colors = len(in_stock_colors)
+        total_colors = len(color_dicts)
         in_stock = bool(in_stock_colors)
         if in_stock and not (isinstance(default_color, dict) and bool(default_color.get("orderable"))):
             selected_color = in_stock_colors[0]
@@ -252,18 +410,7 @@ def _coach_product_to_item(
         href = prod.get("url") or (default_color.get("url") if isinstance(default_color, dict) else "") or ""
     product_url = urljoin(base_url, href) if href else ""
 
-    prices = prod.get("prices") or (prod.get("defaultVariant") or {}).get("prices") or {}
-    sale_val = prices.get("currentPrice")
-    reg_val = prices.get("regularPrice")
-    try:
-        sale_int = int(sale_val) if sale_val is not None else None
-    except (TypeError, ValueError):
-        sale_int = None
-    try:
-        reg_int = int(reg_val) if reg_val is not None else None
-    except (TypeError, ValueError):
-        reg_int = None
-
+    sale_int, reg_int, promo_note = _extract_coach_pricing(prod, selected_color)
     orig_str = format_jpy(reg_int) if reg_int and sale_int is not None and reg_int > sale_int else ""
 
     image_url = ""
@@ -287,6 +434,9 @@ def _coach_product_to_item(
         url=product_url,
         updated_at=scraped_at,
         image_url=image_url,
+        available_colors=available_colors,
+        total_colors=total_colors,
+        promo_note=promo_note,
     )
 
 
@@ -297,20 +447,21 @@ def scrape_coach_api(
     max_pages: int = 20,
     exclusion_filter: UrlExclusionFilter | None = None,
     seen_urls: set[str] | None = None,
-) -> tuple[list[Product] | None, int]:
+    page_size: int = COACH_API_PAGE_SIZE,
+) -> tuple[list[Product] | None, int, bool]:
     """Fetch Coach PLP products via /api/get-shop/<path> inside the Playwright session.
 
-    Returns (products_or_none, raw_fetched_count). Returns (None, 0) if this URL is unsupported
-    or page 1 API fails so the caller can fall back to DOM scraping.
+    Returns (products_or_none, raw_fetched_count, is_complete). Returns (None, 0, False) if this
+    URL is unsupported or page 1 API fails so the caller can fall back to DOM scraping.
     """
     parsed = urlparse(target.url)
     if not parsed.path.startswith("/shop/"):
-        return None, 0
+        return None, 0, False
 
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     shop_subpath = parsed.path[len("/shop/"):].strip("/")
     if not shop_subpath:
-        return None, 0
+        return None, 0, False
 
     if urlparse(page.url).netloc != parsed.netloc:
         logger.info("正在開啟 Coach 頁面建立連線: %s", target.url)
@@ -324,9 +475,10 @@ def scrape_coach_api(
     ex_filter = exclusion_filter or UrlExclusionFilter()
     extra_query = f"{parsed.query}&" if parsed.query else ""
     total_fetched = 0
+    is_complete = True
 
     for page_num in range(1, max_pages + 1):
-        api_url = f"/api/get-shop/{shop_subpath}?{extra_query}page={page_num}&sz=32"
+        api_url = f"/api/get-shop/{shop_subpath}?{extra_query}page={page_num}&sz={page_size}"
         resp = None
         for attempt in range(1, 4):
             try:
@@ -350,15 +502,22 @@ def scrape_coach_api(
 
         if not resp or not resp.get("ok") or not isinstance(resp.get("data"), dict):
             status = resp.get("status") if isinstance(resp, dict) else "context_error"
-            logger.warning("  Coach API 回應異常 (status=%s)，改用 DOM 模式爬取。", status)
-            return (None, 0) if page_num == 1 else (items, total_fetched)
+            if page_num == 1:
+                logger.warning("  Coach API 回應異常 (status=%s)，改用 DOM 模式爬取。", status)
+                return None, 0, False
+            logger.warning("  Coach API 第 %d 頁回應異常 (status=%s)，標記為抓取不完整（保護下架狀態）。", page_num, status)
+            return items, total_fetched, False
 
         page_data = resp["data"].get("pageData")
         if not isinstance(page_data, dict):
-            return (None, 0) if page_num == 1 else (items, total_fetched)
+            if page_num == 1:
+                return None, 0, False
+            logger.warning("  Coach API 第 %d 頁缺少 pageData，標記為抓取不完整。", page_num)
+            return items, total_fetched, False
 
         raw_products = page_data.get("products") or []
         total_pages = int(page_data.get("totalPages") or 1)
+        total_expected = _to_price_int(page_data.get("total"))
         total_fetched += len(raw_products)
         logger.info("  第 %d/%d 頁取得 %d 筆商品", page_num, total_pages, len(raw_products))
 
@@ -374,11 +533,22 @@ def scrape_coach_api(
             items.append(item)
 
         if page_num >= total_pages or not raw_products:
+            if total_expected is not None and total_fetched < total_expected:
+                logger.warning(
+                    "  Coach API 回傳總數不符（實得 %d / 預期 %d），標記為抓取不完整。",
+                    total_fetched,
+                    total_expected,
+                )
+                is_complete = False
+            break
+        if page_num == max_pages:
+            logger.warning("  Coach API 已達頁數上限 %d/%d，標記為抓取不完整。", page_num, total_pages)
+            is_complete = False
             break
         human_delay(0.2, 0.4)
 
-    logger.info("  完成解析 %d 筆不重複商品（分類共 %d 筆）。", len(items), total_fetched)
-    return items, total_fetched
+    logger.info("  完成解析 %d 筆不重複商品（分類共 %d 筆，完整=%s）。", len(items), total_fetched, is_complete)
+    return items, total_fetched, is_complete
 
 
 def scrape_target(
@@ -388,12 +558,12 @@ def scrape_target(
     max_pages: int = 20,
     exclusion_filter: UrlExclusionFilter | None = None,
     seen_urls: set[str] | None = None,
-) -> tuple[list[Product], int]:
-    """Scrape a Coach target URL (API first, DOM fallback). Returns (products, raw_fetched_count)."""
+) -> tuple[list[Product], int, bool]:
+    """Scrape a Coach target URL (API first, DOM fallback). Returns (products, raw_fetched_count, is_complete)."""
     ex_filter = exclusion_filter or UrlExclusionFilter()
     seen = seen_urls if seen_urls is not None else set()
 
-    api_items, api_fetched = scrape_coach_api(
+    api_items, api_fetched, api_complete = scrape_coach_api(
         page,
         target,
         scraped_at,
@@ -402,7 +572,7 @@ def scrape_target(
         seen_urls=seen,
     )
     if api_items is not None:
-        return api_items, api_fetched
+        return api_items, api_fetched, api_complete
 
     parsed = urlparse(target.url)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
@@ -411,6 +581,7 @@ def scrape_target(
     visited_pages: set[str] = set()
     current_url = target.url
     total_fetched = 0
+    is_complete = True
 
     for page_num in range(1, max_pages + 1):
         if current_url in visited_pages:
@@ -427,6 +598,7 @@ def scrape_target(
             page.wait_for_selector(COACH_SELECTORS["card"], timeout=25000)
         except PlaywrightTimeoutError:
             logger.warning("  警告: 等待商品卡片超時 (%s)，可能無商品或被阻擋。", current_url)
+            is_complete = False
             break
 
         human_delay(0.5, 1.0)
@@ -496,11 +668,85 @@ def scrape_target(
         next_url = _find_next_page_url(page, base_url)
         if not next_url or next_url in visited_pages:
             break
+        if page_num == max_pages:
+            logger.warning("  DOM 模式已達頁數上限 %d，仍有下一頁，標記為抓取不完整。", max_pages)
+            is_complete = False
+            break
         current_url = next_url
         human_delay(0.6, 1.1)
 
-    logger.info("  完成解析 %d 筆不重複商品（分類共 %d 筆）。", len(items), total_fetched)
-    return items, total_fetched
+    logger.info("  完成解析 %d 筆不重複商品（分類共 %d 筆，完整=%s）。", len(items), total_fetched, is_complete)
+    return items, total_fetched, is_complete
+
+
+def _is_subpath_of_monitored(candidate_key: str, monitored_keys: set[str]) -> bool:
+    return any(candidate_key.startswith(f"{m}/") for m in monitored_keys if m)
+
+
+def _parse_sitemap_locs(xml_text: str) -> list[str]:
+    """Extract all <loc> URLs from a sitemap XML document (namespace-agnostic)."""
+    if not xml_text or "<" not in xml_text:
+        return []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    locs: list[str] = []
+    for elem in root.iter():
+        tag = elem.tag.split("}")[-1].lower()
+        if tag == "loc" and elem.text and elem.text.strip():
+            locs.append(elem.text.strip())
+    return locs
+
+
+def _fetch_text_in_page(page: Page, url: str) -> tuple[int, str]:
+    resp = page.evaluate(
+        """async (u) => {
+            try {
+                const r = await fetch(u, { credentials: 'same-origin' });
+                const text = r.ok ? await r.text() : '';
+                return { status: r.status, text };
+            } catch (e) {
+                return { status: 0, text: '' };
+            }
+        }""",
+        url,
+    )
+    if not isinstance(resp, dict):
+        return 0, ""
+    return int(resp.get("status") or 0), str(resp.get("text") or "")
+
+
+def _discover_coach_urls_from_sitemap(page: Page, home_url: str) -> list[tuple[str, str]]:
+    """Fetch Coach /sitemap_index.xml -> category sitemap and return [(path, url), ...]."""
+    home_netloc = urlparse(home_url).netloc.lower()
+    if urlparse(page.url).netloc.lower() != home_netloc:
+        page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
+        _wait_page_stable(page)
+        handle_region_popup(page)
+
+    status, index_xml = _fetch_text_in_page(page, "/sitemap_index.xml")
+    cat_sitemap_urls: list[str] = []
+    if status == 200 and index_xml:
+        for loc in _parse_sitemap_locs(index_xml):
+            if "category" in loc.lower():
+                parsed_loc = urlparse(loc)
+                if parsed_loc.netloc.lower() == home_netloc:
+                    cat_sitemap_urls.append(parsed_loc.path)
+    if not cat_sitemap_urls:
+        cat_sitemap_urls = ["/sitemap_2-category.xml"]
+
+    results: list[tuple[str, str]] = []
+    for sm_path in cat_sitemap_urls:
+        sm_status, sm_xml = _fetch_text_in_page(page, sm_path)
+        if sm_status != 200 or not sm_xml:
+            continue
+        for loc in _parse_sitemap_locs(sm_xml):
+            parsed_loc = urlparse(loc)
+            if parsed_loc.netloc.lower() != home_netloc:
+                continue
+            results.append((parsed_loc.path, loc))
+    return results
 
 
 def discover_promo_urls(
@@ -509,7 +755,7 @@ def discover_promo_urls(
     exclusion_filter: UrlExclusionFilter | None = None,
     brand_key: str = "coach",
 ) -> list[dict[str, str]]:
-    """Scan Coach homepage for new men's bags/wallets links not yet monitored."""
+    """Discover new Coach men's bag/wallet category URLs via sitemap_index.xml with homepage fallback."""
     home_url = "https://japan.coachoutlet.com/"
     brand = "Coach"
     discovered_file = DISCOVERED_URLS_FILES[brand_key]
@@ -521,56 +767,71 @@ def discover_promo_urls(
     newly_discovered: list[dict[str, str]] = []
     session_keys: set[str] = set()
     session_urls: set[str] = set()
+    home_netloc = urlparse(home_url).netloc.lower()
+    home_key = canonical_url(home_url)
 
-    try:
-        home_netloc = urlparse(home_url).netloc.lower()
-        logger.info("正在探索 [%s] 首頁男性包款／皮夾分類連結: %s", brand, home_url)
-        page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
-        handle_region_popup(page)
-        human_delay(0.8, 1.4)
-
-        raw_links = page.eval_on_selector_all(
-            "a[href]",
-            "els => els.map(e => ({href: e.getAttribute('href') || '', text: (e.innerText || '').trim()}))",
+    def _consider_candidate(full_url: str, label: str) -> None:
+        parsed = urlparse(full_url)
+        if parsed.netloc.lower() != home_netloc:
+            return
+        norm = normalize_url(full_url)
+        key = canonical_url(norm)
+        if key == home_key or ex_filter.matches(norm):
+            return
+        if _is_subpath_of_monitored(key, monitored):
+            return
+        if not is_promo_candidate(parsed.path, label):
+            return
+        if key in monitored or key in seen_before or key in session_keys:
+            return
+        session_keys.add(key)
+        session_urls.add(norm)
+        newly_discovered.append(
+            {
+                "brand": brand,
+                "title": label[:60] if label else parsed.path.strip("/"),
+                "url": norm,
+            }
         )
-        home_key = canonical_url(home_url)
-        for entry in raw_links:
-            href = (entry.get("href") or "").strip()
-            text = " ".join((entry.get("text") or "").split())
-            if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
-                continue
 
-            full_url = urljoin(home_url, href)
-            parsed = urlparse(full_url)
-            if parsed.netloc.lower() != home_netloc:
-                continue
-
-            norm = normalize_url(full_url)
-            key = canonical_url(norm)
-            if key == home_key or ex_filter.matches(norm):
-                continue
-            if not is_promo_candidate(parsed.path, text):
-                continue
-            if key in monitored or key in seen_before or key in session_keys:
-                continue
-
-            session_keys.add(key)
-            session_urls.add(norm)
-            newly_discovered.append(
-                {
-                    "brand": brand,
-                    "title": text[:60] if text else parsed.path.strip("/"),
-                    "url": norm,
-                }
-            )
+    sitemap_used = False
+    try:
+        logger.info("正在透過 [%s] sitemap_index.xml 探索新男性包款／皮夾分類...", brand)
+        sitemap_entries = _discover_coach_urls_from_sitemap(page, home_url)
+        if sitemap_entries:
+            sitemap_used = True
+            # Prefer shallower category paths so top-level promo collections surface before sub-facets.
+            sitemap_entries.sort(key=lambda pair: (pair[0].count("/"), pair[0]))
+            for path, loc in sitemap_entries:
+                _consider_candidate(loc, path.strip("/"))
     except Exception as exc:
-        logger.warning("  探索首頁失敗 (%s): %s", home_url, exc)
+        logger.warning("  讀取 Coach sitemap 失敗，改用首頁連結探索: %s", exc)
+
+    if not sitemap_used:
+        try:
+            logger.info("正在探索 [%s] 首頁男性包款／皮夾分類連結: %s", brand, home_url)
+            page.goto(home_url, wait_until="domcontentloaded", timeout=45000)
+            handle_region_popup(page)
+            human_delay(0.8, 1.4)
+
+            raw_links = page.eval_on_selector_all(
+                "a[href]",
+                "els => els.map(e => ({href: e.getAttribute('href') || '', text: (e.innerText || '').trim()}))",
+            )
+            for entry in raw_links:
+                href = (entry.get("href") or "").strip()
+                text = " ".join((entry.get("text") or "").split())
+                if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                    continue
+                _consider_candidate(urljoin(home_url, href), text)
+        except Exception as exc:
+            logger.warning("  探索首頁失敗 (%s): %s", home_url, exc)
 
     if newly_discovered:
         save_discovered_urls(saved_urls | session_urls, discovered_file)
-        logger.info("共發現 %d 個新的疑似活動/分類連結。", len(newly_discovered))
+        logger.info("共發現 %d 個新的疑似活動/分類連結（來源=%s）。", len(newly_discovered), "sitemap" if sitemap_used else "homepage")
     else:
-        logger.info("本次未發現新的未監控活動連結。")
+        logger.info("本次未發現新的未監控活動連結（來源=%s）。", "sitemap" if sitemap_used else "homepage")
 
     return newly_discovered[:15]
 
@@ -646,11 +907,120 @@ def _extract_image_from_json_ld(raw_scripts: list[str], base_url: str) -> str:
     return ""
 
 
+def _extract_vg_id_from_coach_url(url: str) -> str:
+    """Convert a Coach ?frp=CEF41+SV%2FBK query parameter into /api/inventory vgId ('CEF41-SV/BK')."""
+    parsed = urlparse(url or "")
+    qs = parse_qs(parsed.query)
+    frp_values = qs.get("frp") or []
+    if frp_values:
+        frp = frp_values[0].strip()
+        parts = frp.split(None, 1)
+        if len(parts) == 2:
+            return f"{parts[0]}-{parts[1]}"
+        return frp.replace(" ", "-")
+    return ""
+
+
+def _extract_pdp_pricing_from_scripts(raw_scripts: list[str]) -> tuple[int | None, int | None, str]:
+    """Extract (regular_int, promo_sale_int, promo_note) from Next.js __next_f pricingInfo scripts."""
+    if not raw_scripts:
+        return None, None, ""
+    merged = "\n".join(s for s in raw_scripts if s)
+    unescaped = merged.replace('\\"', '"')
+
+    reg_int: int | None = None
+    sale_val: int | None = None
+    promo_val: int | None = None
+    promo_pct: int | None = None
+
+    block_match = re.search(
+        r'"pricingInfo"\s*:\s*\[\s*(\{.*?\})\s*\]',
+        unescaped,
+        flags=re.DOTALL,
+    )
+    if block_match:
+        snippet = block_match.group(1)
+        list_m = re.search(r'"list"\s*:\s*\{\s*"value"\s*:\s*(\d+)', snippet)
+        sales_m = re.search(r'"sales"\s*:\s*\{\s*"value"\s*:\s*(\d+)', snippet)
+        promo_obj_m = re.search(r'"promotionalPrice"\s*:\s*\{\s*"value"\s*:\s*(\d+)', snippet)
+        promo_num_m = re.search(r'"promotionalPrice"\s*:\s*(\d+)', snippet)
+        pdisc_m = re.search(r'"promotionDiscPercent"\s*:\s*(\d+)', snippet)
+
+        if list_m:
+            reg_int = int(list_m.group(1))
+        if sales_m:
+            sale_val = int(sales_m.group(1))
+        if promo_obj_m:
+            promo_val = int(promo_obj_m.group(1))
+        elif promo_num_m:
+            promo_val = int(promo_num_m.group(1))
+        if pdisc_m:
+            promo_pct = int(pdisc_m.group(1))
+
+    promo_note = ""
+    effective_promo: int | None = None
+    if promo_val and promo_val > 0 and (sale_val is None or promo_val < sale_val):
+        effective_promo = promo_val
+        pct_label = f"額外 {promo_pct}% OFF" if promo_pct and promo_pct > 0 else "額外折扣"
+        if sale_val and reg_int and reg_int > sale_val:
+            promo_note = f"{pct_label}（原特價 {format_jpy(sale_val)}）"
+        else:
+            promo_note = pct_label
+    elif promo_pct and promo_pct > 0:
+        promo_note = f"額外 {promo_pct}% OFF"
+
+    return reg_int, effective_promo, promo_note
+
+
+def _fetch_coach_variant_stock(page: Page, vg_id: str) -> str | None:
+    """Query Coach /api/inventory?vgId=... inside the browser session for color-specific stock."""
+    if not vg_id:
+        return None
+    inv_url = f"/api/inventory?vgId={quote(vg_id, safe='')}"
+    try:
+        resp = page.evaluate(
+            """async (u) => {
+                try {
+                    const r = await fetch(u, { credentials: 'same-origin' });
+                    if (!r.ok) return null;
+                    return await r.json();
+                } catch (e) {
+                    return null;
+                }
+            }""",
+            inv_url,
+        )
+    except Exception:
+        return None
+
+    if not isinstance(resp, dict):
+        return None
+    inv = resp.get("inventory")
+    if not isinstance(inv, dict):
+        return None
+
+    target_norm = _norm_variant_id(vg_id)
+    for list_key in ("variantInventoryData", "variationGroupInventoryData"):
+        entries = inv.get(list_key)
+        if isinstance(entries, list):
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if _norm_variant_id(entry.get("id")) == target_norm and "orderable" in entry:
+                    return "有庫存" if bool(entry.get("orderable")) else "缺貨"
+
+    info = inv.get("inventoryInfo")
+    if isinstance(info, dict) and "orderable" in info:
+        return "有庫存" if bool(info.get("orderable")) else "缺貨"
+    return None
+
+
 def scrape_watched_product_urls(
     page: Page,
     watchlist: list[WatchItem] | None,
     existing_products: list[Product],
     scraped_at: str,
+    failed_keys: set[str] | None = None,
 ) -> list[Product]:
     """Directly fetch any watched Coach product URL that was not found in category listings."""
     if not watchlist:
@@ -670,6 +1040,8 @@ def scrape_watched_product_urls(
         logger.info("正在直抓未出現在分類清單的關注商品: %s", q)
         name = ""
         price_num: int | None = None
+        reg_num: int | None = None
+        promo_note = ""
         stock_status = "有庫存"
         image_url = ""
         last_exc: Exception | None = None
@@ -686,6 +1058,22 @@ def scrape_watched_product_urls(
                 )
                 name, price_num, stock_status = _extract_product_from_json_ld(raw_scripts)
                 image_url = _extract_image_from_json_ld(raw_scripts, "https://japan.coachoutlet.com")
+
+                next_scripts = page.eval_on_selector_all(
+                    "script",
+                    "els => els.map(e => e.textContent || '').filter(t => t.includes('pricingInfo'))",
+                )
+                reg_num, promo_price, promo_note = _extract_pdp_pricing_from_scripts(next_scripts)
+                if promo_price is not None:
+                    if reg_num is None and price_num is not None and price_num > promo_price:
+                        reg_num = price_num
+                    price_num = promo_price
+
+                vg_id = _extract_vg_id_from_coach_url(q)
+                if vg_id:
+                    api_stock = _fetch_coach_variant_stock(page, vg_id)
+                    if api_stock:
+                        stock_status = api_stock
 
                 if not name:
                     h1 = page.locator("h1").first
@@ -704,6 +1092,8 @@ def scrape_watched_product_urls(
 
         if last_exc is not None:
             logger.warning("  直抓關注商品失敗 (%s): %s", q, last_exc)
+            if failed_keys is not None and key:
+                failed_keys.add(key)
             _wait_page_stable(page, load_timeout=5000, idle_timeout=1500)
             continue
 
@@ -711,6 +1101,7 @@ def scrape_watched_product_urls(
             name = w.label
 
         price_str = format_jpy(price_num)
+        orig_str = format_jpy(reg_num) if reg_num and price_num is not None and reg_num > price_num else ""
         extra_items.append(
             Product(
                 brand="Coach",
@@ -719,10 +1110,11 @@ def scrape_watched_product_urls(
                 stock_status=stock_status,
                 sale_price_str=price_str,
                 sale_price=price_num,
-                original_price_str="",
+                original_price_str=orig_str,
                 url=q,
                 updated_at=scraped_at,
                 image_url=image_url,
+                promo_note=promo_note,
             )
         )
         existing_keys.add(key)
@@ -776,17 +1168,18 @@ def run_scrapers_with_meta(
         )
         context.add_init_script(STEALTH_INIT_SCRIPT)
         page = context.new_page()
+        page.route("**/*", _abort_heavy_resources)
 
         if HAS_STEALTH:
             apply_stealth(page)
-            logger.info("已套用 playwright-stealth 反偵測設定。")
+            logger.info("已套用 playwright-stealth 反偵測設定與輕量化資源過濾（阻擋圖片/字型/媒體）。")
         else:
-            logger.info("未安裝 playwright-stealth，已使用內建反偵測設定。")
+            logger.info("未安裝 playwright-stealth，已使用內建反偵測設定與輕量化資源過濾。")
 
         try:
             for target in target_list:
                 try:
-                    items, fetched_count = scrape_target(
+                    items, fetched_count, is_complete = scrape_target(
                         page,
                         target,
                         scraped_at,
@@ -796,13 +1189,19 @@ def run_scrapers_with_meta(
                     result.products.extend(items)
                     if fetched_count == 0:
                         result.empty_targets.append(target)
+                    elif not is_complete:
+                        result.incomplete_targets.append(target)
                 except Exception as exc:
                     logger.warning("  爬取失敗 (%s): %s", target.url, exc)
                     result.empty_targets.append(target)
                 human_delay(1.5, 2.5)
 
             watched_extras = scrape_watched_product_urls(
-                page, watchlist, result.products, scraped_at
+                page,
+                watchlist,
+                result.products,
+                scraped_at,
+                failed_keys=result.failed_watched_keys,
             )
             result.products.extend(watched_extras)
 

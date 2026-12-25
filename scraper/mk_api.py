@@ -125,19 +125,79 @@ def _extract_mk_image_url(prod: dict) -> str:
     return _normalize_image_url(image_obj)
 
 
+def _extract_variant_image_url(prod: dict, variant: dict | None) -> str:
+    """Resolve the image URL for a chosen Shopify variant, falling back to the primary product image."""
+    if isinstance(variant, dict):
+        featured = variant.get("featured_image")
+        if isinstance(featured, dict):
+            url = _normalize_image_url(featured.get("src") or featured.get("url"))
+            if url:
+                return url
+        elif isinstance(featured, str):
+            url = _normalize_image_url(featured)
+            if url:
+                return url
+
+        target_image_id = variant.get("image_id")
+        target_variant_id = variant.get("id")
+        images = prod.get("images")
+        if isinstance(images, list):
+            for img in images:
+                if not isinstance(img, dict):
+                    continue
+                img_id = img.get("id")
+                vids = img.get("variant_ids") or []
+                if (target_image_id is not None and img_id == target_image_id) or (
+                    target_variant_id is not None and target_variant_id in vids
+                ):
+                    url = _normalize_image_url(img.get("src") or img.get("url"))
+                    if url:
+                        return url
+    return _extract_mk_image_url(prod)
+
+
+def _count_color_availability(variants: list[dict]) -> tuple[int | None, int | None]:
+    """Count (in_stock_colors, total_colors) grouped by Shopify option1 (color)."""
+    if not variants:
+        return None, None
+    color_groups: dict[str, bool] = {}
+    for idx, v in enumerate(variants):
+        if not isinstance(v, dict):
+            continue
+        color_key = str(v.get("option1") or v.get("title") or v.get("id") or idx).strip()
+        is_avail = bool(v.get("available"))
+        color_groups[color_key] = color_groups.get(color_key, False) or is_avail
+    if not color_groups:
+        return None, None
+    return sum(1 for avail in color_groups.values() if avail), len(color_groups)
+
+
 def _product_to_item(prod: dict, brand: str, category: str, scraped_at: str) -> Product:
     """Convert a Shopify product JSON object into a Product instance."""
-    variants = prod.get("variants") or []
+    variants = [v for v in (prod.get("variants") or []) if isinstance(v, dict)]
     in_stock_variants = [v for v in variants if v.get("available")]
     in_stock = bool(in_stock_variants)
+    available_colors, total_colors = _count_color_availability(variants)
 
-    # Prefer in-stock variants when computing lowest price so a sold-out cheaper variant doesn't mislead.
+    # Prefer in-stock variants when computing lowest price & link so a sold-out cheaper variant doesn't mislead.
     price_pool = in_stock_variants if in_stock_variants else variants
+    chosen_variant: dict | None = None
+    if price_pool:
+        chosen_variant = min(
+            price_pool,
+            key=lambda v: _to_int(v.get("price")) if _to_int(v.get("price")) is not None else 10**12,
+        )
+
     prices = [p for p in (_to_int(v.get("price")) for v in price_pool) if p is not None]
     compare = [p for p in (_to_int(v.get("compare_at_price")) for v in price_pool) if p]
     price = min(prices) if prices else None
     original = max(compare) if compare else None
     orig_str = format_jpy(original) if original and price is not None and original > price else ""
+
+    handle = str(prod.get("handle") or "")
+    product_url = f"{BASE_URL}/products/{handle}"
+    if in_stock and isinstance(chosen_variant, dict) and chosen_variant.get("id"):
+        product_url = f"{product_url}?variant={chosen_variant['id']}"
 
     return Product(
         brand=brand,
@@ -147,9 +207,11 @@ def _product_to_item(prod: dict, brand: str, category: str, scraped_at: str) -> 
         sale_price_str=format_jpy(price),
         sale_price=price,
         original_price_str=orig_str,
-        url=f"{BASE_URL}/products/{prod.get('handle', '')}",
+        url=product_url,
         updated_at=scraped_at,
-        image_url=_extract_mk_image_url(prod),
+        image_url=_extract_variant_image_url(prod, chosen_variant),
+        available_colors=available_colors,
+        total_colors=total_colors,
     )
 
 
@@ -166,23 +228,32 @@ def _product_handle(url: str) -> str:
     return path[idx:].strip("/").split("/")[0]
 
 
-def fetch_collection(session: requests.Session, handle: str) -> list[dict]:
-    """Fetch every product object of a collection (following pagination)."""
+def fetch_collection(session: requests.Session, handle: str) -> tuple[list[dict], bool]:
+    """Fetch every product object of a collection. Returns (products, is_complete)."""
     products: list[dict] = []
+    is_complete = True
     for page in range(1, MAX_PAGES + 1):
         data = _get_json(
             session,
             f"{BASE_URL}/collections/{handle}/products.json",
             params={"limit": PAGE_LIMIT, "page": page},
         )
-        batch = (data or {}).get("products") or []
+        if data is None:
+            logger.warning("  collection %s 第 %d 頁請求失敗，標記為抓取不完整。", handle, page)
+            is_complete = False
+            break
+        batch = data.get("products") or []
         if not batch:
             break
         products.extend(batch)
         if len(batch) < PAGE_LIMIT:
             break
+        if page == MAX_PAGES:
+            logger.warning("  collection %s 已達頁數上限 %d，標記為抓取不完整。", handle, MAX_PAGES)
+            is_complete = False
+            break
         time.sleep(REQUEST_INTERVAL)
-    return products
+    return products, is_complete
 
 
 def scrape_targets(
@@ -190,17 +261,21 @@ def scrape_targets(
     targets: list[ScrapeTarget],
     scraped_at: str,
     exclusion_filter: UrlExclusionFilter | None = None,
-) -> tuple[list[Product], list[ScrapeTarget]]:
-    """Scrape all MK collection targets. Returns (products, empty_targets)."""
+) -> tuple[list[Product], list[ScrapeTarget], list[ScrapeTarget]]:
+    """Scrape all MK collection targets. Returns (products, empty_targets, incomplete_targets)."""
     items: list[Product] = []
     empty: list[ScrapeTarget] = []
+    incomplete: list[ScrapeTarget] = []
     seen: set[str] = set()
     ex_filter = exclusion_filter or UrlExclusionFilter()
 
     for target in targets:
         handle = _collection_handle(target.url)
         logger.info("正在取得 [%s - %s] (collection: %s)", target.brand, target.category, handle or "?")
-        raw = fetch_collection(session, handle) if handle else []
+        if handle:
+            raw, is_complete = fetch_collection(session, handle)
+        else:
+            raw, is_complete = [], False
         count = 0
         fetched = len(raw)
         for prod in raw:
@@ -211,11 +286,13 @@ def scrape_targets(
             seen.add(key)
             items.append(item)
             count += 1
-        logger.info("  完成 %d 筆不重複商品（分類共 %d 筆）。", count, fetched)
+        logger.info("  完成 %d 筆不重複商品（分類共 %d 筆，完整=%s）。", count, fetched, is_complete)
         if fetched == 0:
             empty.append(target)
+        elif not is_complete:
+            incomplete.append(target)
         time.sleep(REQUEST_INTERVAL)
-    return items, empty
+    return items, empty, incomplete
 
 
 def _fetch_single_product(session: requests.Session, handle: str) -> tuple[dict | None, bool]:
@@ -236,6 +313,7 @@ def fetch_watched_products(
     watchlist: list[WatchItem] | None,
     existing: list[Product],
     scraped_at: str,
+    failed_keys: set[str] | None = None,
 ) -> list[Product]:
     """Directly fetch watched MK product URLs that were not found in the category listings."""
     extras: list[Product] = []
@@ -257,6 +335,8 @@ def fetch_watched_products(
         prod, is_js = _fetch_single_product(session, handle)
         if not prod:
             logger.warning("  直抓關注商品失敗: %s", canonical_product_url)
+            if failed_keys is not None and key:
+                failed_keys.add(key)
             continue
 
         if is_js and isinstance(prod.get("variants"), list):
@@ -341,8 +421,18 @@ def run_mk_scraper(
 
     with requests.Session() as session:
         session.headers.update(HEADERS)
-        result.products, result.empty_targets = scrape_targets(session, target_list, scraped_at, ex_filter)
-        result.products.extend(fetch_watched_products(session, watchlist, result.products, scraped_at))
+        result.products, result.empty_targets, result.incomplete_targets = scrape_targets(
+            session, target_list, scraped_at, ex_filter
+        )
+        result.products.extend(
+            fetch_watched_products(
+                session,
+                watchlist,
+                result.products,
+                scraped_at,
+                failed_keys=result.failed_watched_keys,
+            )
+        )
         if discover_promos:
             try:
                 result.discovered_promos = discover_promo_collections(session, target_list, ex_filter)

@@ -5,7 +5,7 @@
 - **全站免費資源**：GitHub Public Repo + GitHub Pages + Supabase Free Tier + GitHub Actions（免綁信用卡、避開 Neon / Render / Vercel）。
 - **旅伴零門檻操作**：只打名稱、貼網址或直接貼手機分享文字（自動萃取連結與預填標題，Edge Function 支援日文編碼 `Shift_JIS`/`EUC-JP`、JSON-LD/Meta 價格與 Shopify 商品解析，並支援在新增與編輯視窗手動重抓）、手機拍照選圖、**手機「貼上圖片」按鈕讀取剪貼簿圖片**（新增與編輯皆支援）、電腦 `Ctrl + V` 貼截圖／拖曳上傳，以及 Android PWA 系統分享直接匯入（Web Share Target）都能立刻儲存；輸入時會自動偵測相似／重複商品並溫和提醒，並支援將特定商品設為 **「🔒 僅自己可見」**（資料庫 RLS 與私有圖床雙層隔離，旅伴完全看不到該商品與圖片）並內建 **防窺模式**（開啟或離開超過 2 分鐘回來自動隱藏私密項目、金額、重複提醒與 Outlet 已在清單標記，點擊頁首「防窺隱藏中」才會顯示）；卡片支援快速調整數量（`− / +`）與 `qty > 1` 單價顯示、可折疊「已購買」區塊、依對象統計與 ¥5,500 免稅門檻參考，逛街時可點擊商品縮圖全螢幕放大給店員看（可顯示數量／單價／備註並直接標記已買），手機版採用底部導覽列、右下角快速新增鈕（FAB）、精簡篩選列與 iOS 16px 防縮放，單手逛街查清單更順手。
 - **深色／淺色模式、離線唯讀與即時同步**：自動偵測系統外觀並支援手動切換記憶；支援 Supabase Realtime 增量即時同步與切回頁面自動靜默更新，斷網時自動載入上次同步的離線唯讀快取（拆分為購物清單與 Outlet 獨立儲存，並由 Service Worker 快取核心前端 CDN 模組，地下街／藥妝店完全沒訊號也能開啟）；補齊 iOS `apple-touch-icon` 與 PNG PWA 圖示；提供 **標籤氣泡（Tag Chips）** 自由管理對象與商品分類標籤，並支援一鍵帶入即時 JPY → TWD 參考匯率。
-- **Outlet 自動連動與智慧分類**：爬蟲同步 MK／Coach 商品與圖片到前端商品牆（針對小皮件與包款原圖比例最佳化顯示、Coach 多色商品若預設色缺貨會優先改連有庫存色款、以品牌膠囊顯示精簡最近更新時間、卡片角標標記「已在清單」避免重複加入、支援分批載入與搜尋防抖），提供滿版搜尋列＋整齊雙欄篩選面板與「清除篩選」、**品牌＋9 大品項分類篩選**（後背包、斜背包／胸包、托特包、皮夾／零錢包等）、**中文關鍵字搜尋日文品名**（相容注音輸入法）；「價格異動」頁籤支援依異動類型／品牌／品項分類篩選、**預設「只看目前有庫存」並可切換檢視歷史（已缺貨／下架會淡化並標示「曾補貨」與現況標籤）**、台灣時區時間顯示、**降幅最大與價格排序**、直式商品縮圖與小皮件比例修正、手機版精簡橫排卡片與分批載入（含浮動回到頂部鈕），並可直接「＋清單」加入購物清單（系統會依個別登入帳號／裝置記住預設對象，不與旅伴互相干擾），同時自動清理超過 90 天的歷史價格異動紀錄。
+- **Outlet 自動連動與智慧分類**：爬蟲同步 MK／Coach 商品與圖片到前端商品牆（針對小皮件與包款原圖比例最佳化顯示、Coach／MK 多色商品皆優先改連有庫存色款與對應圖片、支援顯示多色有貨色數與 Coach 額外折扣資訊、以品牌膠囊顯示精簡最近更新時間、卡片角標標記「已在清單」避免重複加入、支援分批載入與搜尋防抖），提供滿版搜尋列＋整齊雙欄篩選面板與「清除篩選」、**品牌＋9 大品項分類篩選**（後背包、斜背包／胸包、托特包、皮夾／零錢包等）、**中文關鍵字搜尋日文品名**（相容注音輸入法）；「價格異動」頁籤支援依異動類型／品牌／品項分類篩選、**預設「只看目前有庫存」並可切換檢視歷史（已缺貨／下架會淡化並標示「曾補貨」與現況標籤）**、台灣時區時間顯示、**降幅最大與價格排序**、直式商品縮圖與小皮件比例修正、手機版精簡橫排卡片與分批載入（含浮動回到頂部鈕），並可直接「＋清單」加入購物清單（系統會依個別登入帳號／裝置記住預設對象，不與旅伴互相干擾），同時以 Supabase `jp_outlet_products` 作為價格歷史單一來源，內建分類完整度保護與 40% 下架安全閥，並自動清理超過 90 天的歷史價格異動紀錄。
 - **短期旅遊可備份歸檔**：內建一鍵匯出完整 **ZIP 備份（含清單 JSON 與全部上傳圖片，支援並行傳輸、進度顯示、匯入自動去重與失敗清理）** 與 **CSV（含公式注入防護）**，回國後可放心停用排程或刪除 Supabase 專案釋出免費額度，下次出國 5 分鐘復活。
 
 ---
@@ -145,17 +145,20 @@ python main.py --brand mk --once
 # 同時跑 Coach + Michael Kors
 python main.py --brand all --once
 ```
-- **雲端排程（MK）**：GitHub Actions（`daily_scrape_mk.yml`）已設定每天 **台灣時間 09:00（UTC 01:00）** 自動執行一次，也可在 GitHub 倉庫 **Actions** 分頁手動點 **Run workflow** 立即執行。若短時間內手動重跑多次觸發官網 `429` 限流，間隔數分鐘再試即可。
-- **開機自動更新（Coach，一天最多自動跑一次）**：
-  MK 交由 GitHub Actions 排程或手動執行；本機開機自動更新預設只跑 Coach（避免本機 IP 觸發 MK `429` 限流）。專案提供 `scraper/run_on_boot.ps1`（等待網路連線就緒、每日成功執行後寫入當日標記避免重開機重複執行、記錄 Log 至 `scraper/logs/` 並自動清理 14 天前舊檔）與 `scraper/setup_startup_task.ps1`：
+- **雲端排程（MK）**：GitHub Actions（`daily_scrape_mk.yml`）已設定每天 **台灣時間 09:00（UTC 01:00）** 自動執行一次，並附加 `--check-stale coach --stale-hours 36` 檢查 Coach 同步狀態（超過 36 小時未更新會發送 Telegram／Discord 提醒，不影響 MK 執行結果）；由於已改以 Supabase 作為價格歷史單一來源，Actions 不再每日自動 commit `price_history_mk.json`（僅在發現新活動分類時更新 `discovered_urls_mk.json`）。也可在 GitHub 倉庫 **Actions** 分頁手動點 **Run workflow** 立即執行。若短時間內手動重跑多次觸發官網 `429` 限流，間隔數分鐘再試即可。
+- **開機＋每日定時補跑（Coach，一天最多自動跑一次）**：
+  MK 交由 GitHub Actions 排程或手動執行；本機排程預設只跑 Coach（避免本機 IP 觸發 MK `429` 限流，且 Coach 實測 `HEADLESS=true` 與 `headless=new` 都會被 Akamai `403` 阻擋，需維持 `HEADLESS=false`，程式已阻擋圖片／字型／媒體載入以降低負擔）。專案提供 `scraper/run_on_boot.ps1`（等待網路連線就緒、每日成功執行後寫入當日標記避免重複執行、記錄 Log 至 `scraper/logs/` 並自動清理 14 天前舊檔）與 `scraper/setup_startup_task.ps1`（同時註冊「登入後延遲 60 秒」與「每日 `10:00` 錯過即補跑 `StartWhenAvailable`」雙觸發條件）：
   ```powershell
-  # 註冊 Windows 開機登入排程（預設登入後延遲 60 秒只跑 Coach）
+  # 註冊 Windows 排程（預設登入延遲 60 秒 + 每日 10:00 補跑，只跑 Coach）
   powershell -ExecutionPolicy Bypass -File scraper/setup_startup_task.ps1
+
+  # 若想調整每日定時時間
+  powershell -ExecutionPolicy Bypass -File scraper/setup_startup_task.ps1 -DailyTime 20:00
 
   # 若想立即手動測試（加上 -Force 可忽略「今日已執行」標記）
   powershell -ExecutionPolicy Bypass -File scraper/run_on_boot.ps1 -Brand coach -Force
 
-  # 若要移除開機自動排程
+  # 若要移除排程
   powershell -ExecutionPolicy Bypass -File scraper/setup_startup_task.ps1 -Unregister
   ```
 
@@ -200,6 +203,15 @@ python -m unittest discover -s tests -v
 ---
 
 ## 六、開發進度與近期更新
+
+- **2026-12-25｜Outlet 爬蟲全面優化（防誤下架、防漏跑、提速 2x、多色與額外折扣、Supabase 單一歷史來源）**
+  - **下架保護與完整度檢查（防誤判）**：`ScrapeRunResult` 新增 `incomplete_targets` 與 `failed_watched_keys`；MK 與 Coach 分頁中途失敗、總數不符或達頁數上限皆標記為不完整並跳過該分類下架標記；`supabase_uploader.py` 新增 40% 安全閥（單次待下架超過合格上架數 40% 且達 10 筆以上時暫停下架並發送 Telegram／Discord 警告）；`price_tracker.py` 同步保留失敗與不完整分類紀錄。
+  - **Coach 漏跑防護與逾期監控**：`setup_startup_task.ps1` 新增每日固定時間觸發（預設 `10:00`，搭配 `StartWhenAvailable` 錯過即補跑），與登入觸發並存並透過 `run_on_boot.ps1` 每日標記避免重複執行；`main.py` 新增 `--check-stale <brand> --stale-hours <hours>`，並於 `daily_scrape_mk.yml` 加入 `--check-stale coach --stale-hours 36`，超過 36 小時未更新即推播提醒。
+  - **Coach API 提速與輕量化（實測 41s → 18.5s）**：`/api/get-shop` 每頁 `sz` 由 `32` 調升至 `200`（Men's Handbags 119 筆、Wallets 50 筆各只需 1 次請求）；Playwright 改以 `page.route` 阻擋 `image`/`font`/`media`（保留 JS/CSS 確保 Akamai 正常放行）。註：實測 `headless=True` 與 `headless=new` 皆會觸發 Akamai `403`，故維持 `HEADLESS=false`。
+  - **額外折扣與多色庫存追蹤**：`models.py` 新增 `available_colors`、`total_colors`、`promo_note`（同步輸出至 CSV 與 Google 試算表 J/K 欄，並更新 `supabase/schema.sql` 選用欄位，`supabase_uploader.py` 遇未遷移的 `PGRST204` 會自動退回相容欄位寫入）；Coach 解析 `variantsOnSale`／`promotionPrice`／`promoPDP` 額外折扣與多色有貨數；MK 改以 `option1` 統計色數並優先連到最低價有貨色款（`?variant=<id>`）與對應變體圖片；前端商品牆與大圖燈箱顯示多色有貨色數與額外折扣標籤，並更新 Service Worker 快取版本（`jp-shop-shell-v16`）。
+  - **Coach 關注商品直抓與 sitemap 探索強化**：關注商品直抓改從 Next.js `__next_f` `pricingInfo` 補回原價與額外折扣（實測 `Ethan Large Brief CEF41` 已可取回原價 `¥82,500`），並依 `?frp=` 呼叫 `/api/inventory?vgId=...` 查驗指定色即時庫存；新分類探索改讀 `/sitemap_index.xml` → `/sitemap_2-category.xml`（排除已監控子路徑，失敗時自動退回首頁掃描），實測成功探索到 `clearance`、`coach-reserve` 等 16 個男性包款／皮夾分類。
+  - **Supabase 成為價格歷史單一來源**：`main.py` 在已設定 Supabase 時優先從 `jp_outlet_products` 載入歷史基準（含近 14 天內下架項目）且不再覆寫本機 JSON（僅於未設定或查詢失敗時退回本機 JSON）；移除 `daily_scrape_mk.yml` 每日自動 commit `price_history_mk.json`（保留新活動探索結果的 `discovered_urls_mk.json`）。
+  - **測試驗證**：爬蟲單元測試擴充並全數通過（35/35），完成 Coach／MK／Supabase 唯讀實機驗證。
 
 - **2026-12-22｜Outlet 補貨現況比對、手機排版修正與彈窗關閉圖示一致化**
   - **修正手機版「🔒 私密加入」排版跑版**：調整 `@media (max-width: 720px)` 下 `.outlet-subbar-controls` 撐滿整列並改用 `justify-content: space-between`（移除殘留的 `margin-left: auto`），讓「🔒 私密加入」貼齊左側、「＋清單歸屬」貼齊右側並統一高度（`38px`）。

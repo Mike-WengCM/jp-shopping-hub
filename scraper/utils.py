@@ -32,6 +32,8 @@ CSV_FIELDNAMES: list[str] = [
     "價格變動",
     "商品連結",
     "更新時間",
+    "有貨色數",
+    "額外折扣",
 ]
 
 PROMO_EXCLUDE_SUBSTRINGS: tuple[str, ...] = (

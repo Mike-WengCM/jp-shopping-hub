@@ -1,4 +1,4 @@
-const CACHE_NAME = "jp-shop-shell-v15";
+const CACHE_NAME = "jp-shop-shell-v16";
 const SHARE_CACHE_NAME = "jp-shop-share-tmp";
 const SHARE_META_KEY = "./__shared_meta__.json";
 const SHARE_IMAGE_KEY = "./__shared_image__";

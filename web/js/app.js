@@ -2762,11 +2762,23 @@ function bindGlobalEventsOnce() {
     if (action === "outlet-lightbox") {
       const prod = state.outletProducts.find((p) => p.url_key === target.dataset.urlKey);
       if (!prod) return;
+      const colorStock =
+        typeof prod.total_colors === "number" &&
+        prod.total_colors > 1 &&
+        typeof prod.available_colors === "number"
+          ? `${prod.available_colors}/${prod.total_colors} 色有貨`
+          : "";
+      const noteParts = [
+        prod.sale_price_str || "",
+        prod.stock_status,
+        colorStock,
+        String(prod.promo_note || "").trim(),
+      ].filter(Boolean);
       state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       state.lightbox = {
         src: safeExternalUrl(prod.image_url),
         title: `${prod.brand}｜${prod.name}`,
-        note: `${prod.sale_price_str || ""} · ${prod.stock_status}`,
+        note: noteParts.join(" · "),
         url: prod.url,
       };
       renderModalRoot();

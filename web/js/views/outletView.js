@@ -71,6 +71,14 @@ export function renderOutletCard(prod, addedUrlSet) {
     : changeText.includes("補貨") || changeText.includes("新上架")
     ? "outlet-change-restock"
     : "outlet-change-neutral";
+  const hasColorCounts =
+    typeof prod.total_colors === "number" &&
+    prod.total_colors > 1 &&
+    typeof prod.available_colors === "number";
+  const colorStockText = hasColorCounts
+    ? `${prod.available_colors}/${prod.total_colors} 色有貨`
+    : "";
+  const promoNote = String(prod.promo_note || "").trim();
 
   return `
     <article class="outlet-card">
@@ -85,13 +93,14 @@ export function renderOutletCard(prod, addedUrlSet) {
       <div class="outlet-body">
         <div class="outlet-meta" title="${escapeHtml(prod.category)}">
           <span>${escapeHtml(prod.brand)} · ${escapeHtml(itemType)}</span>
-          ${isOut ? ` · <span class="outlet-stock-out">缺貨</span>` : ""}
+          ${isOut ? ` · <span class="outlet-stock-out">缺貨</span>` : colorStockText ? ` · <span class="outlet-color-stock">${escapeHtml(colorStockText)}</span>` : ""}
         </div>
         <h3 class="outlet-name" title="${escapeHtml(prod.name)}">${escapeHtml(prod.name)}</h3>
         <div class="outlet-pricing num">
           <span class="outlet-sale">${escapeHtml(prod.sale_price_str || formatJpy(prod.sale_price) || "價格洽官網")}</span>
           ${prod.original_price_str ? `<span class="outlet-orig">${escapeHtml(prod.original_price_str)}</span>` : ""}
         </div>
+        ${promoNote ? `<div class="outlet-promo-badge">${escapeHtml(promoNote)}</div>` : ""}
         ${
           typeof prod.sale_price === "number"
             ? `<div class="outlet-meta num">約 ${formatTwd(prod.sale_price, jpyRate)}</div>`

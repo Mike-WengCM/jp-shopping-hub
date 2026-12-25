@@ -222,9 +222,21 @@ class GoogleSheetsClient:
             # 1. Overwrite this brand's latest product list without clearing first so failures don't blank the sheet
             latest_name = LATEST_SHEET_NAMES[brand_key]
             ws_latest = self._get_or_create_worksheet(
-                spreadsheet, latest_name, rows=max(len(products) + 20, 200), cols=9
+                spreadsheet, latest_name, rows=max(len(products) + 20, 200), cols=11
             )
-            headers = ["品牌", "來源分類", "商品名稱", "庫存狀態", "特價價格", "原價", "價格變動", "商品連結", "更新時間"]
+            headers = [
+                "品牌",
+                "來源分類",
+                "商品名稱",
+                "庫存狀態",
+                "特價價格",
+                "原價",
+                "價格變動",
+                "商品連結",
+                "更新時間",
+                "有貨色數",
+                "額外折扣",
+            ]
             rows = [p.to_sheet_row() for p in products]
             all_values = [headers, *rows]
             prev_row_count = ws_latest.row_count
@@ -235,7 +247,7 @@ class GoogleSheetsClient:
                 value_input_option="USER_ENTERED",
             )
             if prev_row_count > len(all_values):
-                ws_latest.batch_clear([f"A{len(all_values) + 1}:I{prev_row_count}"])
+                ws_latest.batch_clear([f"A{len(all_values) + 1}:K{prev_row_count}"])
 
             logger.info("已上傳 %d 筆商品至 Google 試算表「%s」。", len(rows), latest_name)
 

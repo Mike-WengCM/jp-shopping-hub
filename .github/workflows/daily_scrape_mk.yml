@@ -53,7 +53,7 @@ jobs:
           GOOGLE_CREDENTIALS_FILE: service_account.json
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python main.py --brand mk --once
+        run: python main.py --brand mk --once --check-stale coach --stale-hours 36
 
       - name: Remove temporary credentials
         if: always()
@@ -67,14 +67,13 @@ jobs:
           path: scraper/outlet_products_mk.csv
           if-no-files-found: ignore
 
-      - name: Commit updated MK state files
+      - name: Commit discovered MK promo URLs
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          [ -f scraper/price_history_mk.json ] && git add scraper/price_history_mk.json
           [ -f scraper/discovered_urls_mk.json ] && git add scraper/discovered_urls_mk.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore: update MK price history"
+            git commit -m "chore: update discovered MK promo URLs"
             git pull --rebase --autostash
             git push
           fi

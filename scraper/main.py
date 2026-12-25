@@ -23,11 +23,12 @@ from notifier import (
     send_discord_notification,
     send_error_notification,
     send_telegram_notification,
+    send_warning_notification,
 )
 from price_tracker import PriceDiffReport, compare_and_update_prices
 from sheets_uploader import GoogleSheetsClient
 from supabase_uploader import SupabaseUploader
-from utils import get_logger, now_taipei_str, save_to_csv, setup_logging
+from utils import get_logger, now_taipei, now_taipei_str, save_to_csv, setup_logging
 
 logger = get_logger("main")
 
@@ -44,6 +45,39 @@ def _filter_watchlist(watchlist: list[WatchItem], brand_key: str) -> list[WatchI
     return kept
 
 
+def check_stale_brand(brand_key: str, stale_hours: float = 36.0) -> None:
+    """Alert if a brand's latest Supabase sync timestamp is missing or older than stale_hours."""
+    uploader = SupabaseUploader()
+    if not uploader.is_configured:
+        logger.info("未設定 Supabase，略過 [%s] 同步逾期檢查。", BRAND_LABELS[brand_key])
+        return
+
+    label = BRAND_LABELS[brand_key]
+    latest_dt = uploader.get_brand_latest_synced_at(brand_key)
+    if latest_dt is None:
+        msg = f"在 Supabase 找不到 {label} 的上架中商品或同步時間，請確認排程是否正常執行。"
+        logger.warning("%s", msg)
+        send_warning_notification(f"{label} 同步檢查", msg)
+        return
+
+    age_hours = (now_taipei() - latest_dt).total_seconds() / 3600.0
+    if age_hours > stale_hours:
+        msg = (
+            f"{label} 已超過 {age_hours:.1f} 小時未更新（門檻 {stale_hours:.0f} 小時），"
+            f"最後同步時間：{latest_dt.strftime('%Y-%m-%d %H:%M')} (台灣時間)。\n"
+            "請確認本機電腦或 Windows 工作排程器是否正常執行。"
+        )
+        logger.warning("%s", msg)
+        send_warning_notification(f"{label} 逾時未更新", msg)
+    else:
+        logger.info(
+            "[%s] 同步狀態正常：距今 %.1f 小時（最後同步 %s）。",
+            label,
+            age_hours,
+            latest_dt.strftime("%Y-%m-%d %H:%M"),
+        )
+
+
 def run_job(
     brand_key: str,
     sheets_client: GoogleSheetsClient | None = None,
@@ -51,9 +85,10 @@ def run_job(
     shared_excluded_urls: set[str] | None = None,
     shared_watchlist: list[WatchItem] | None = None,
 ) -> bool:
-    """Execute one full scrape for a single brand: compare prices, export CSV, upload Sheets, notify."""
+    """Execute one full scrape for a single brand: compare prices, export CSV, upload Sheets/Supabase, notify."""
     label = BRAND_LABELS[brand_key]
     client = sheets_client or GoogleSheetsClient()
+    uploader = SupabaseUploader()
     logger.info("========== 開始執行 %s 爬蟲任務 (%s) ==========", label, now_taipei_str())
 
     all_targets = shared_targets if shared_targets is not None else client.load_targets(TARGETS)
@@ -89,30 +124,60 @@ def run_job(
 
     if not products:
         logger.warning("%s 本次未取得任何商品資料，略過 CSV 與試算表上傳。", label)
-        if result.empty_targets or result.discovered_promos:
+        if result.empty_targets or result.incomplete_targets or result.discovered_promos:
             empty_report = PriceDiffReport(is_first_run=False, total_count=0)
-            args = (result.empty_targets, result.discovered_promos, watchlist, label)
-            send_telegram_notification([], empty_report, *args)
-            send_discord_notification([], empty_report, *args)
+            kwargs = {
+                "empty_targets": result.empty_targets,
+                "discovered_promos": result.discovered_promos,
+                "watchlist": watchlist,
+                "title_label": label,
+                "incomplete_targets": result.incomplete_targets,
+            }
+            send_telegram_notification([], empty_report, **kwargs)
+            send_discord_notification([], empty_report, **kwargs)
         return True
+
+    # Prefer Supabase as the single source of truth for price history; fall back to local JSON only if unavailable.
+    sb_history = uploader.load_price_history(brand_key) if uploader.is_configured else None
+    using_sb_history = sb_history is not None
+    if uploader.is_configured and not using_sb_history:
+        logger.warning("%s 無法從 Supabase 取得歷史基準，暫時改用本機 JSON 紀錄。", label)
 
     report = compare_and_update_prices(
         products,
         PRICE_HISTORY_FILES[brand_key],
         empty_targets=result.empty_targets,
+        incomplete_targets=result.incomplete_targets,
+        previous_override=sb_history,
+        persist_local=not using_sb_history,
     )
     save_to_csv(products, OUTPUT_CSVS[brand_key])
     client.upload_products(products, report, brand_key)
     supabase_ok = True
     try:
-        SupabaseUploader().sync_run(products, report, brand_key)
+        uploader.sync_run(
+            products,
+            report,
+            brand_key,
+            empty_targets=result.empty_targets,
+            incomplete_targets=result.incomplete_targets,
+            failed_watched_keys=result.failed_watched_keys,
+        )
     except Exception as exc:
         supabase_ok = False
         logger.warning("%s Supabase 同步失敗（不影響試算表與通知）: %s", label, exc)
         send_error_notification(f"{label} (Supabase 同步)", str(exc))
-    args = (result.empty_targets, result.discovered_promos, watchlist, label)
-    send_telegram_notification(products, report, *args)
-    send_discord_notification(products, report, *args)
+
+    notify_kwargs = {
+        "empty_targets": result.empty_targets,
+        "discovered_promos": result.discovered_promos,
+        "watchlist": watchlist,
+        "title_label": label,
+        "incomplete_targets": result.incomplete_targets,
+        "deactivation_warning": uploader.last_deactivation_warning,
+    }
+    send_telegram_notification(products, report, **notify_kwargs)
+    send_discord_notification(products, report, **notify_kwargs)
     logger.info("========== %s 爬蟲任務執行完成 ==========", label)
     return supabase_ok
 
@@ -162,17 +227,33 @@ def main() -> None:
         action="store_true",
         help="啟動排程前先立即執行一次，之後維持每日定時執行",
     )
+    parser.add_argument(
+        "--check-stale",
+        choices=list(BRAND_KEYS),
+        default=None,
+        help="檢查指定品牌在 Supabase 的最新同步時間，若超過 --stale-hours 小時則發送提醒通知",
+    )
+    parser.add_argument(
+        "--stale-hours",
+        type=float,
+        default=36.0,
+        help="配合 --check-stale 使用的逾時小時數（預設 36）",
+    )
     args = parser.parse_args()
     brand_keys = list(BRAND_KEYS) if args.brand == "all" else [args.brand]
 
     if args.once:
         ok = run_brands(brand_keys)
+        if args.check_stale:
+            check_stale_brand(args.check_stale, stale_hours=args.stale_hours)
         if not ok:
             sys.exit(1)
         return
 
     if args.run_now:
         run_brands(brand_keys)
+        if args.check_stale:
+            check_stale_brand(args.check_stale, stale_hours=args.stale_hours)
 
     schedule.every().day.at(SCHEDULE_TIME).do(run_brands, brand_keys)
     logger.info("已啟動每日定時爬蟲，將在每天 %s 自動執行（按 Ctrl+C 可停止）。", SCHEDULE_TIME)

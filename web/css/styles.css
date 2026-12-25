@@ -1385,6 +1385,24 @@ a.btn:focus-visible {
   font-weight: 600;
 }
 
+.outlet-color-stock {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+.outlet-promo-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--danger-tint, rgba(220, 38, 38, 0.1));
+  color: var(--danger);
+  border: 1px solid var(--danger-border, rgba(220, 38, 38, 0.28));
+}
+
 .outlet-name {
   margin: 0;
   font-size: var(--text-body);

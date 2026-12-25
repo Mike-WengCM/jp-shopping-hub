@@ -123,6 +123,32 @@ class PriceTrackerTests(unittest.TestCase):
             self.assertIn("https://japan.coachoutlet.com/products/wallet/w1.html", saved)
             self.assertNotIn("https://japan.coachoutlet.com/products/expired/e1.html", saved)
 
+    def test_previous_override_without_persisting_local_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = Path(tmp) / "should_not_exist.json"
+            override = {
+                "https://www.michaelkorsoutlet.jp/products/x": {
+                    "brand": "Michael Kors",
+                    "category": "Men's Bags",
+                    "name": "X",
+                    "stock_status": "有庫存",
+                    "price_num": 30000,
+                    "price_str": "¥30,000",
+                    "original_price_str": "",
+                    "updated_at": now_taipei().strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            }
+            p_x = _make_product("https://www.michaelkorsoutlet.jp/products/x?variant=99", price=20000)
+            report = compare_and_update_prices(
+                [p_x],
+                hist,
+                previous_override=override,
+                persist_local=False,
+            )
+            self.assertFalse(report.is_first_run)
+            self.assertEqual(len(report.price_drops), 1)
+            self.assertFalse(hist.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

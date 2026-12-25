@@ -47,11 +47,19 @@ create table if not exists public.jp_outlet_products (
     sale_price_str text not null default '',
     original_price_str text not null default '',
     price_change text not null default '',
+    available_colors integer,
+    total_colors integer,
+    promo_note text not null default '',
     url text not null,
     is_active boolean not null default true,
     updated_at text not null default '',
     synced_at timestamptz not null default now()
 );
+
+alter table public.jp_outlet_products
+    add column if not exists available_colors integer,
+    add column if not exists total_colors integer,
+    add column if not exists promo_note text not null default '';
 
 create index if not exists idx_jp_outlet_products_brand_active
     on public.jp_outlet_products (brand, is_active);

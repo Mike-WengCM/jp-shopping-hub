@@ -8,6 +8,9 @@ param(
     [ValidateRange(0, 3600)]
     [int]$DelaySeconds = 60,
 
+    [ValidatePattern('^$|^\d{2}:\d{2}$')]
+    [string]$DailyTime = "10:00",
+
     [string]$PythonPath = "",
 
     [switch]$Unregister
@@ -55,9 +58,16 @@ $Action = New-ScheduledTaskAction `
     -Argument $ActionArgs `
     -WorkingDirectory $ScriptDir
 
-$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
+$Triggers = @()
+$LogonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
 if ($DelaySeconds -gt 0) {
-    $Trigger.Delay = "PT${DelaySeconds}S"
+    $LogonTrigger.Delay = "PT${DelaySeconds}S"
+}
+$Triggers += $LogonTrigger
+
+if ($DailyTime) {
+    $DailyTrigger = New-ScheduledTaskTrigger -Daily -At $DailyTime
+    $Triggers += $DailyTrigger
 }
 
 $Settings = New-ScheduledTaskSettingsSet `
@@ -73,13 +83,14 @@ $Principal = New-ScheduledTaskPrincipal `
     -LogonType Interactive `
     -RunLevel Limited
 
-$Description = "Auto-run JP Outlet Scraper (brand=$Brand) once per day on user logon."
+$DailyDesc = if ($DailyTime) { "and daily at $DailyTime (catch-up if missed)" } else { "" }
+$Description = "Auto-run JP Outlet Scraper (brand=$Brand) once per day on user logon $DailyDesc.".Trim()
 
-if ($PSCmdlet.ShouldProcess($TaskName, "Register logon scheduled task ($ActionArgs)")) {
+if ($PSCmdlet.ShouldProcess($TaskName, "Register scheduled task ($ActionArgs)")) {
     Register-ScheduledTask `
         -TaskName $TaskName `
         -Action $Action `
-        -Trigger $Trigger `
+        -Trigger $Triggers `
         -Settings $Settings `
         -Principal $Principal `
         -Description $Description `
@@ -87,7 +98,7 @@ if ($PSCmdlet.ShouldProcess($TaskName, "Register logon scheduled task ($ActionAr
 
     Write-Output "Registered scheduled task '$TaskName':"
     Write-Output "  User        : $CurrentUser (Interactive, Limited)"
-    Write-Output "  Trigger     : At logon (delay ${DelaySeconds}s)"
+    Write-Output "  Trigger     : At logon (delay ${DelaySeconds}s)$(if ($DailyTime) { " + Daily at $DailyTime (StartWhenAvailable)" })"
     Write-Output "  Brand       : $Brand"
     Write-Output "  Runner      : $RunnerScript"
     Write-Output ""
