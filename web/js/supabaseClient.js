@@ -1,15 +1,52 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.4";
 
 export const STORAGE_BUCKET = "jp-shopping-images";
+export const OFFLINE_IMAGE_CACHE_NAME = "jp-shop-images-v1";
 
 const LS_URL_KEY = "jp_shop_supabase_url";
 const LS_ANON_KEY = "jp_shop_supabase_anon_key";
+const LS_SIGNED_CACHE_KEY = "jp_shop_signed_url_cache_v1";
 const SIGNED_URL_TTL_SEC = 3600;
 const SIGNED_URL_REFRESH_BUFFER_MS = 60_000;
 const SIGN_BATCH_SIZE = 100;
+const MAX_PERSISTED_SIGNED_URLS = 300;
 
 let cachedClient = null;
 const signedUrlCache = new Map();
+let signedCacheHydrated = false;
+
+function hydrateSignedUrlCache() {
+  if (signedCacheHydrated) return;
+  signedCacheHydrated = true;
+  try {
+    const raw = localStorage.getItem(LS_SIGNED_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return;
+    for (const [path, entry] of Object.entries(parsed)) {
+      if (entry && typeof entry.url === "string" && typeof entry.expiresAt === "number") {
+        signedUrlCache.set(path, { url: entry.url, expiresAt: entry.expiresAt });
+      }
+    }
+  } catch {
+    // Ignore malformed cache.
+  }
+}
+
+function persistSignedUrlCache() {
+  try {
+    const entries = [...signedUrlCache.entries()];
+    entries.sort((a, b) => (b[1]?.expiresAt || 0) - (a[1]?.expiresAt || 0));
+    const trimmed = entries.slice(0, MAX_PERSISTED_SIGNED_URLS);
+    const obj = {};
+    for (const [k, v] of trimmed) {
+      obj[k] = v;
+    }
+    localStorage.setItem(LS_SIGNED_CACHE_KEY, JSON.stringify(obj));
+  } catch {
+    // Ignore quota errors.
+  }
+}
 
 export function getRuntimeConfig() {
   const winCfg = window.__APP_CONFIG__ || {};
@@ -29,7 +66,7 @@ export function saveLocalConfig(url, anonKey) {
   else localStorage.removeItem(LS_ANON_KEY);
 
   cachedClient = null;
-  signedUrlCache.clear();
+  clearSignedUrlCache();
 }
 
 export function getSupabase() {
@@ -46,13 +83,35 @@ export function getSupabase() {
   return cachedClient;
 }
 
-export function getCachedSignedImageUrl(path) {
+export function getCachedSignedImageUrl(path, { allowExpired = false } = {}) {
   if (!path) return "";
+  hydrateSignedUrlCache();
   const hit = signedUrlCache.get(path);
-  if (hit && hit.expiresAt > Date.now() + SIGNED_URL_REFRESH_BUFFER_MS) {
+  if (!hit || !hit.url) return "";
+  if (allowExpired) return hit.url;
+  if (hit.expiresAt > Date.now() + SIGNED_URL_REFRESH_BUFFER_MS) {
     return hit.url;
   }
   return "";
+}
+
+export function forgetSignedImageUrl(path) {
+  if (!path) return;
+  hydrateSignedUrlCache();
+  const hit = signedUrlCache.get(path);
+  if (hit) {
+    signedUrlCache.delete(path);
+    persistSignedUrlCache();
+    if (typeof caches !== "undefined" && hit.url) {
+      try {
+        const u = new URL(hit.url);
+        const cacheKey = `${u.origin}${u.pathname}`;
+        caches.open(OFFLINE_IMAGE_CACHE_NAME).then((c) => c.delete(cacheKey)).catch(() => {});
+      } catch {
+        // Ignore invalid URL.
+      }
+    }
+  }
 }
 
 export async function getSignedImageUrl(path) {
@@ -65,10 +124,12 @@ export async function getSignedImageUrl(path) {
     .from(STORAGE_BUCKET)
     .createSignedUrl(path, SIGNED_URL_TTL_SEC);
   if (error || !data?.signedUrl) return "";
+  hydrateSignedUrlCache();
   signedUrlCache.set(path, {
     url: data.signedUrl,
     expiresAt: Date.now() + SIGNED_URL_TTL_SEC * 1000,
   });
+  persistSignedUrlCache();
   return data.signedUrl;
 }
 
@@ -80,6 +141,7 @@ export async function getSignedImageUrlsBatch(paths) {
   const supabase = getSupabase();
   if (!supabase) return false;
 
+  hydrateSignedUrlCache();
   let updated = false;
   for (let i = 0; i < missing.length; i += SIGN_BATCH_SIZE) {
     const chunk = missing.slice(i, i + SIGN_BATCH_SIZE);
@@ -111,11 +173,27 @@ export async function getSignedImageUrlsBatch(paths) {
       );
     }
   }
+  if (updated) persistSignedUrlCache();
   return updated;
 }
 
 export function clearSignedUrlCache() {
   signedUrlCache.clear();
+  signedCacheHydrated = true;
+  try {
+    localStorage.removeItem(LS_SIGNED_CACHE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export async function clearOfflineImageCache() {
+  if (typeof caches === "undefined") return;
+  try {
+    await caches.delete(OFFLINE_IMAGE_CACHE_NAME);
+  } catch {
+    // Ignore Cache API errors.
+  }
 }
 
 export async function fetchAllPaged(buildQuery, pageSize = 1000) {

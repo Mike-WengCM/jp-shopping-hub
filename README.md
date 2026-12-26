@@ -3,8 +3,8 @@
 整合「**旅伴共用日本購物清單**」與「**Michael Kors / Coach Outlet 日本官網價格追蹤**」的全免費跨裝置 Web App（支援 PC 與手機 PWA）。
 
 - **全站免費資源**：GitHub Public Repo + GitHub Pages + Supabase Free Tier + GitHub Actions（免綁信用卡、避開 Neon / Render / Vercel）。
-- **旅伴零門檻操作**：只打名稱、貼網址或直接貼手機分享文字（自動萃取連結與預填標題，Edge Function 支援日文編碼 `Shift_JIS`/`EUC-JP`、JSON-LD/Meta 價格與 Shopify 商品解析，並支援在新增與編輯視窗手動重抓）、手機拍照選圖、**手機「貼上圖片」按鈕讀取剪貼簿圖片**（新增與編輯皆支援）、電腦 `Ctrl + V` 貼截圖／拖曳上傳，以及 Android PWA 系統分享直接匯入（Web Share Target）都能立刻儲存；輸入時會自動偵測相似／重複商品並溫和提醒，並支援將特定商品設為 **「🔒 僅自己可見」**（資料庫 RLS 與私有圖床雙層隔離，旅伴完全看不到該商品與圖片）並內建 **防窺模式**（開啟或離開超過 2 分鐘回來自動隱藏私密項目、金額、重複提醒與 Outlet 已在清單標記，點擊頁首「防窺隱藏中」才會顯示）；卡片支援快速調整數量（`− / +`）與 `qty > 1` 單價顯示、可折疊「已購買」區塊、依對象統計與 ¥5,500 免稅門檻參考，逛街時可點擊商品縮圖全螢幕放大給店員看（可顯示數量／單價／備註並直接標記已買），手機版採用底部導覽列、右下角快速新增鈕（FAB）、精簡篩選列與 iOS 16px 防縮放，單手逛街查清單更順手。
-- **深色／淺色模式、離線唯讀與即時同步**：自動偵測系統外觀並支援手動切換記憶；支援 Supabase Realtime 增量即時同步與切回頁面自動靜默更新，斷網時自動載入上次同步的離線唯讀快取（拆分為購物清單與 Outlet 獨立儲存，並由 Service Worker 快取核心前端 CDN 模組，地下街／藥妝店完全沒訊號也能開啟）；補齊 iOS `apple-touch-icon` 與 PNG PWA 圖示；提供 **標籤氣泡（Tag Chips）** 自由管理對象與商品分類標籤，並支援一鍵帶入即時 JPY → TWD 參考匯率。
+- **旅伴零門檻操作**：只打名稱、貼網址或直接貼手機分享文字（無論貼在「商品名稱」或「商品網址」欄皆自動萃取連結與預填標題，自動展開短網址並細分 HTTP 阻擋／逾時原因；Edge Function 支援日文編碼 `Shift_JIS`/`EUC-JP`、主商品 JSON-LD 正序解析、Meta／`__NEXT_DATA__` 與 Shopify `.js` 多語系路徑＋變體＋幣別防護，並支援在新增與編輯視窗手動重抓）、手機拍照選圖、**手機「貼上圖片」按鈕讀取剪貼簿圖片**（新增與編輯皆支援，含 HTML `&amp;` 解碼與無副檔名 CDN 圖網址辨識）、電腦 `Ctrl + V` 貼截圖／拖曳上傳，以及 Android PWA 系統分享直接匯入（Web Share Target，網址抓取與 AI 辨識依來源追蹤不互相覆蓋）都能立刻儲存；輸入時會自動偵測相似／重複商品並溫和提醒，並支援將特定商品設為 **「🔒 僅自己可見」**（資料庫 RLS 與私有圖床雙層隔離，旅伴完全看不到該商品與圖片）並內建 **防窺模式**（開啟或離開超過 2 分鐘回來自動隱藏私密項目、金額、重複提醒與 Outlet 已在清單標記，點擊頁首「防窺隱藏中」才會顯示）；卡片支援快速調整數量（`− / +`）與 `qty > 1` 單價顯示、可折疊「已購買」區塊、依對象統計與 ¥5,500 免稅門檻參考，逛街時可點擊商品縮圖全螢幕放大給店員看（可顯示數量／單價／備註並直接標記已買），手機版採用底部導覽列、右下角快速新增鈕（FAB）、精簡篩選列與 iOS 16px 防縮放，單手逛街查清單更順手。
+- **深色／淺色模式、離線唯讀與即時同步**：自動偵測系統外觀並支援手動切換記憶；支援 Supabase Realtime 增量即時同步與切回頁面自動靜默更新，斷網時自動載入上次同步的離線唯讀快取（拆分為購物清單與 Outlet 獨立儲存，並由 Service Worker 快取核心前端 CDN 模組與已上傳商品簽章圖片，登出時自動清除圖片快取，地下街／藥妝店完全沒訊號也能開啟並顯示照片）；補齊 iOS `apple-touch-icon` 與 PNG PWA 圖示；提供 **標籤氣泡（Tag Chips）** 自由管理對象與商品分類標籤，並支援一鍵帶入即時 JPY → TWD 參考匯率。
 - **Outlet 自動連動與智慧分類**：爬蟲同步 MK／Coach 商品與圖片到前端商品牆（針對小皮件與包款原圖比例最佳化顯示、Coach／MK 多色商品皆優先改連有庫存色款與對應圖片、支援顯示多色有貨色數與 Coach 額外折扣資訊、以品牌膠囊顯示精簡最近更新時間、卡片角標標記「已在清單」避免重複加入、支援分批載入與搜尋防抖），提供滿版搜尋列＋整齊雙欄篩選面板與「清除篩選」、**品牌＋9 大品項分類篩選**（後背包、斜背包／胸包、托特包、皮夾／零錢包等）、**中文關鍵字搜尋日文品名**（相容注音輸入法）；「價格異動」頁籤支援依異動類型／品牌／品項分類篩選、**預設「只看目前有庫存」並可切換檢視歷史（已缺貨／下架會淡化並標示「曾補貨」與現況標籤）**、台灣時區時間顯示、**降幅最大與價格排序**、直式商品縮圖與小皮件比例修正、手機版精簡橫排卡片與分批載入（含浮動回到頂部鈕），並可直接「＋清單」加入購物清單（系統會依個別登入帳號／裝置記住預設對象，不與旅伴互相干擾），同時以 Supabase `jp_outlet_products` 作為價格歷史單一來源，內建分類完整度保護與 40% 下架安全閥，並自動清理超過 90 天的歷史價格異動紀錄。
 - **短期旅遊可備份歸檔**：內建一鍵匯出完整 **ZIP 備份（含清單 JSON 與全部上傳圖片，支援並行傳輸、進度顯示、匯入自動去重與失敗清理）** 與 **CSV（含公式注入防護）**，回國後可放心停用排程或刪除 Supabase 專案釋出免費額度，下次出國 5 分鐘復活。
 
@@ -203,6 +203,20 @@ python -m unittest discover -s tests -v
 ---
 
 ## 六、開發進度與近期更新
+
+- **2026-12-26｜購買清單抓取與離線圖片全面升級（網址解析準確度、防競態覆蓋、長截圖 AI 清晰度、離線簽章圖快取）**
+  - **Edge Function `fetch-url-meta` 解析與防護強化**（請記得至 Supabase Dashboard 重新貼上部署 `fetch-url-meta` 與 `analyze-product-image`）：
+    - **JSON-LD 修正**：改為文件正序 DFS 走訪並跳過 `isRelatedTo`/`isSimilarTo` 等推薦關聯欄位（避免誤抓頁面尾端推薦商品），`offers` 嚴格限定於 `Product`/`ProductGroup` 節點內；補齊 `application/ld+json; charset=utf-8` 匹配、`priceSpecification` 陣列支援，並依 `InStock` → 未標示 → `OutOfStock` 順序取價。
+    - **Shopify `.js` 與幣別安全**：支援 `/ja/products/...`、`/collections/.../products/...` 路徑與 `?variant=<id>` 指定變體價格／圖片，並可從回應標頭偵測 Shopify（含 HTML 403/503 時退回 `.js`）；Meta／JSON-LD／`__NEXT_DATA__`／Shopify 皆補齊幣別驗證，避免非日幣頁面誤標為 `¥`。
+    - **相容性與雜訊清理**：HTML 讀取上限提升至 `1.5 MB`、改為分段與總計 `10s` timeout、重導向期間保留同主機 Cookie；先移除註解／`<template>`／`<script>`／`<style>` 再掃描 Meta；單趟 `decodeHtmlEntities` 防止雙重解碼；新增 `__NEXT_DATA__` 後備、`og:title` 尾端站名清理、細分錯誤碼（403/429/404/503、非 HTML、逾時、無資料）與 `image_insecure`（`http://` 封面圖）標記；兩支 Edge Function 同步補齊 `isBlockedHostname` 對 `localhost.` 尾點與 `100.64.0.0/10`、`198.18.0.0/15` 等保留網段的封鎖，並於 `analyze-product-image` 錯誤回應補上 `http_status`。
+  - **前端防競態、短網址展開與剪貼簿／貼圖強化**：
+    - `autoFilledMeta`／`editAutoFilledMeta` 改採來源追蹤（`url`／`share`／`ai`），避免同時分享網址與圖片或先後操作時互相覆蓋（允許 `url` 升級 `share` 標題提示，不互蓋 `ai` 與手動內容）；`handleEditFetchMeta` 與 `handleAnalyzeEditImage` 補齊請求序號與商品 ID 檢查，防止切換編輯商品時舊回應串資料。
+    - 採用 `fetch-url-meta` 回傳的 `resolved_url` 展開短網址（如 `amzn.asia`、`a.r10.to`，含 HTTP 阻擋／無資料時仍展開，並排除登入頁重導向）；`canonicalizeProductUrl` 統一 `http/https`、`www.` 與商品識別 query 參數排序（保留 `id`／`item_id`／`sku` 等，持續去除追蹤參數與 Outlet `variant`／`frp`）。
+    - 在「商品名稱」欄誤貼分享文字／網址時自動搬移網址至網址欄並觸發抓取；細分 Edge Function 錯誤提示（401／404／5xx／網站阻擋）；剪貼簿 `extractImgSrcFromHtml` 補上 HTML `&amp;` 解碼，`isLikelyImageUrl` 支援 `format=`／`fm=` 與常見無副檔名圖床 CDN；長型手機截圖送 AI 辨識改用 `compressImageForAnalysis`（長寬比 ≥ 1.6 時長邊上限提高至 `2048px`）保留小字清晰度，並於壓縮完成送出前二次檢查私密勾選狀態（勾選私密時中止自動背景辨識）。
+  - **離線簽章圖片快取與資料同步防護**：
+    - `supabaseClient.js` 將簽章圖片網址快取持久化至 `localStorage`（離線時允許沿用過期網址作為快取鍵），`web/sw.js`（升級至 `jp-shop-shell-v17`）新增 `jp-shop-images-v1` 快取並以去除 `?token=` 的正規化路徑存取（上限 200 張），斷網重開 PWA 也能顯示已上傳商品照片，登出與刪除商品時同步清除。
+    - `loadAllData` 補齊序號防重入與進行中樂觀更新合併保護（避免蓋掉切換已買／加減數量），購物清單分頁按重整時不再每次強制重抓整份 Outlet 商品牆（超過 5 分鐘或空陣列才重抓），`jp_outlet_price_changes` 查詢上限調升至 `300` 筆，Realtime 刪除目前放大預覽商品時自動關閉燈箱提醒。
+  - **驗證**：以 Playwright Chromium 完成 ES 模組載入、`sw.js` 語法、`fetch-url-meta` 解析邏輯單元測試、`compressImageForAnalysis` 長截圖壓縮尺寸（`1290×2796` → `945×2048`）及 4 項前端互動流程測試（名稱欄抽網址與短網址展開、HTTP 503 錯誤與短網址展開、AI 與網址防覆蓋、編輯視窗防串資料），全數通過。
 
 - **2026-12-25｜Outlet 爬蟲全面優化（防誤下架、防漏跑、提速 2x、多色與額外折扣、Supabase 單一歷史來源）**
   - **下架保護與完整度檢查（防誤判）**：`ScrapeRunResult` 新增 `incomplete_targets` 與 `failed_watched_keys`；MK 與 Coach 分頁中途失敗、總數不符或達頁數上限皆標記為不完整並跳過該分類下架標記；`supabase_uploader.py` 新增 40% 安全閥（單次待下架超過合格上架數 40% 且達 10 筆以上時暫停下架並發送 Telegram／Discord 警告）；`price_tracker.py` 同步保留失敗與不完整分類紀錄。

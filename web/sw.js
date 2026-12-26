@@ -1,7 +1,10 @@
-const CACHE_NAME = "jp-shop-shell-v16";
+const CACHE_NAME = "jp-shop-shell-v17";
 const SHARE_CACHE_NAME = "jp-shop-share-tmp";
+const IMAGE_CACHE_NAME = "jp-shop-images-v1";
+const MAX_CACHED_IMAGES = 200;
 const SHARE_META_KEY = "./__shared_meta__.json";
 const SHARE_IMAGE_KEY = "./__shared_image__";
+const SUPABASE_STORAGE_SIGN_PREFIX = "/storage/v1/object/sign/jp-shopping-images/";
 
 const SHELL_ASSETS = [
   "./",
@@ -37,7 +40,7 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k !== CACHE_NAME && k !== SHARE_CACHE_NAME)
+          .filter((k) => k !== CACHE_NAME && k !== SHARE_CACHE_NAME && k !== IMAGE_CACHE_NAME)
           .map((k) => caches.delete(k))
       )
     )
@@ -77,6 +80,39 @@ async function handleShareTargetPost(request) {
   return Response.redirect(new URL("./?shared=1", self.location.href).toString(), 303);
 }
 
+async function trimImageCache(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= MAX_CACHED_IMAGES) return;
+    const excess = keys.length - MAX_CACHED_IMAGES;
+    for (let i = 0; i < excess; i += 1) {
+      await cache.delete(keys[i]);
+    }
+  } catch {
+    // Ignore eviction errors.
+  }
+}
+
+async function handleSupabaseImageRequest(req, normalizedKey) {
+  const cache = await caches.open(IMAGE_CACHE_NAME);
+  // Uploaded image paths use immutable UUID filenames; strip ?token= so cached bytes survive token refresh & offline mode.
+  const cached = await cache.match(normalizedKey);
+  if (cached) return cached;
+
+  try {
+    const res = await fetch(req);
+    if (res.ok) {
+      await cache.put(normalizedKey, res.clone());
+      await trimImageCache(cache);
+    }
+    return res;
+  } catch (err) {
+    const fallback = await cache.match(normalizedKey);
+    if (fallback) return fallback;
+    throw err;
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
@@ -87,6 +123,12 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (req.method !== "GET") return;
+
+  if (url.pathname.includes(SUPABASE_STORAGE_SIGN_PREFIX)) {
+    const normalizedKey = `${url.origin}${url.pathname}`;
+    event.respondWith(handleSupabaseImageRequest(req, normalizedKey));
+    return;
+  }
 
   const isSameOrigin = url.origin === self.location.origin;
   const isEsmCdn = url.origin === "https://esm.sh";

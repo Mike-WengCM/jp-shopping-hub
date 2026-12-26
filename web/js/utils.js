@@ -18,28 +18,86 @@ export function safeExternalUrl(raw) {
   }
 }
 
+const BASIC_HTML_ENTITIES = {
+  amp: "&",
+  quot: '"',
+  apos: "'",
+  lt: "<",
+  gt: ">",
+  nbsp: " ",
+};
+
+export function decodeBasicHtmlEntities(raw) {
+  return String(raw ?? "").replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity) => {
+    const lower = entity.toLowerCase();
+    if (lower.startsWith("#x")) {
+      const cp = parseInt(lower.slice(2), 16);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    if (lower.startsWith("#")) {
+      const cp = Number(lower.slice(1));
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+    }
+    return Object.prototype.hasOwnProperty.call(BASIC_HTML_ENTITIES, lower)
+      ? BASIC_HTML_ENTITIES[lower]
+      : match;
+  });
+}
+
 export function extractShareTextAndUrl(raw) {
   const text = String(raw || "").trim();
   if (!text) return { url: "", titleHint: "" };
-  const match = /https?:\/\/[^\s<>"'`]+/i.exec(text);
-  if (!match) return { url: "", titleHint: "" };
-  const cleanedUrl = match[0].replace(/[),.;!?\]}>」』】）。，、]+$/g, "");
-  const safeUrl = safeExternalUrl(cleanedUrl);
-  if (!safeUrl) return { url: "", titleHint: "" };
-
-  const before = text.slice(0, match.index).replace(/[\s\-–—:|｜/]+$/g, "").trim();
-  const after = text.slice(match.index + match[0].length).replace(/^[\s\-–—:|｜/]+/g, "").trim();
-  const titleHint = (before || after).replace(/\s+/g, " ").slice(0, 120);
-  return { url: safeUrl, titleHint };
+  const urlRegex = /https?:\/\/[^\s<>"'`]+/gi;
+  let match;
+  while ((match = urlRegex.exec(text)) !== null) {
+    const cleanedUrl = match[0].replace(/[),.;!?\]}>」』】）。，、]+$/g, "");
+    const safeUrl = safeExternalUrl(cleanedUrl);
+    if (!safeUrl) continue;
+    const before = text.slice(0, match.index).replace(/[\s\-–—:|｜/]+$/g, "").trim();
+    const after = text.slice(match.index + match[0].length).replace(/^[\s\-–—:|｜/]+/g, "").trim();
+    const titleHint = (before || after).replace(/\s+/g, " ").slice(0, 120);
+    return { url: safeUrl, titleHint };
+  }
+  return { url: "", titleHint: "" };
 }
+
+// Preserve product-identifying params while stripping tracking params & Outlet color params (variant/frp).
+const PRODUCT_ID_QUERY_PARAMS = new Set([
+  "id",
+  "item_id",
+  "itemid",
+  "product_id",
+  "productid",
+  "goods",
+  "goods_id",
+  "goods_no",
+  "sku",
+  "model",
+  "asin",
+  "pid",
+  "p",
+  "no",
+  "code",
+]);
 
 export function canonicalizeProductUrl(raw) {
   const clean = safeExternalUrl(raw);
   if (!clean) return "";
   try {
     const u = new URL(clean);
+    const scheme = u.protocol === "http:" ? "https:" : u.protocol;
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
     const path = u.pathname.replace(/\/+$/, "") || "/";
-    return `${u.protocol}//${u.hostname.toLowerCase()}${path}`;
+    const kept = [];
+    for (const [k, v] of u.searchParams.entries()) {
+      const lowerKey = k.toLowerCase();
+      if (PRODUCT_ID_QUERY_PARAMS.has(lowerKey) && v.trim()) {
+        kept.push([lowerKey, v.trim()]);
+      }
+    }
+    kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    const query = kept.length ? `?${new URLSearchParams(kept).toString()}` : "";
+    return `${scheme}//${host}${path}${query}`;
   } catch {
     return clean;
   }

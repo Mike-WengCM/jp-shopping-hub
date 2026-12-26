@@ -106,6 +106,7 @@ export const state = {
   // Connectivity / offline cache
   isOffline: typeof navigator !== "undefined" ? !navigator.onLine : false,
   usingOfflineCache: false,
+  loadAllSeq: 0,
 
   // Composer state
   composerMobileOpen: false,
@@ -129,10 +130,22 @@ export const state = {
   metaRequestSeq: 0,
   lastFetchedMetaUrl: "",
   imageAnalyzing: false,
+  imageAnalysisIsAuto: false,
   imageStatusText: "",
   imageStatusIsError: false,
   imageAnalysisSeq: 0,
-  autoFilledMeta: { title: "", imageUrl: "", priceJpy: "", category: "", note: "" },
+  autoFilledMeta: {
+    title: "",
+    titleSource: "",
+    imageUrl: "",
+    imageSource: "",
+    priceJpy: "",
+    priceSource: "",
+    category: "",
+    categorySource: "",
+    note: "",
+    noteSource: "",
+  },
   savingDraft: false,
 
   // Outlet data
@@ -168,11 +181,23 @@ export const state = {
   editImageUrl: "",
   removeEditImage: false,
   editMetaFetching: false,
+  editMetaRequestSeq: 0,
   editImageAnalyzing: false,
   editImageStatusText: "",
   editImageStatusIsError: false,
   editImageAnalysisSeq: 0,
-  editAutoFilledMeta: { title: "", imageUrl: "", priceJpy: "", category: "", note: "" },
+  editAutoFilledMeta: {
+    title: "",
+    titleSource: "",
+    imageUrl: "",
+    imageSource: "",
+    priceJpy: "",
+    priceSource: "",
+    category: "",
+    categorySource: "",
+    note: "",
+    noteSource: "",
+  },
   editDeleteConfirmArmed: false,
   savingEdit: false,
   lastFocusBeforeModal: null,
@@ -275,10 +300,26 @@ export function resetDraft() {
   state.metaRequestSeq += 1;
   state.lastFetchedMetaUrl = "";
   state.imageAnalyzing = false;
+  state.imageAnalysisIsAuto = false;
   state.imageStatusText = "";
   state.imageStatusIsError = false;
   state.imageAnalysisSeq += 1;
-  state.autoFilledMeta = { title: "", imageUrl: "", priceJpy: "", category: "", note: "" };
+  state.autoFilledMeta = createEmptyAutoFilledMeta();
+}
+
+export function createEmptyAutoFilledMeta() {
+  return {
+    title: "",
+    titleSource: "",
+    imageUrl: "",
+    imageSource: "",
+    priceJpy: "",
+    priceSource: "",
+    category: "",
+    categorySource: "",
+    note: "",
+    noteSource: "",
+  };
 }
 
 export function resetSessionState() {
@@ -290,6 +331,7 @@ export function resetSessionState() {
   state.outletChanges = [];
   state.inFlightItemIds = new Set();
   state.usingOfflineCache = false;
+  state.loadAllSeq += 1;
   state.lightbox = null;
   state.editingItem = null;
   state.editingDraft = null;
@@ -298,11 +340,12 @@ export function resetSessionState() {
   state.editImageUrl = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
+  state.editMetaRequestSeq += 1;
   state.editImageAnalyzing = false;
   state.editImageStatusText = "";
   state.editImageStatusIsError = false;
   state.editImageAnalysisSeq += 1;
-  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "", category: "", note: "" };
+  state.editAutoFilledMeta = createEmptyAutoFilledMeta();
   state.editDeleteConfirmArmed = false;
   state.savingEdit = false;
   state.savingDraft = false;
@@ -318,7 +361,9 @@ export function resetSessionState() {
 
 export function getItemImageSrc(item) {
   if (item?.image_path) {
-    const signed = getCachedSignedImageUrl(item.image_path);
+    const signed = getCachedSignedImageUrl(item.image_path, {
+      allowExpired: Boolean(state.isOffline || state.usingOfflineCache),
+    });
     if (signed) return signed;
   }
   return safeExternalUrl(item?.image_url);

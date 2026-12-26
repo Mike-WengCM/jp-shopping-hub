@@ -1,4 +1,4 @@
-import { safeExternalUrl } from "./utils.js";
+import { decodeBasicHtmlEntities, safeExternalUrl } from "./utils.js";
 
 const IMAGE_EXT_MAP = {
   "image/png": "png",
@@ -90,6 +90,42 @@ export async function compressImageFile(file, maxEdge = 1000, quality = 0.82) {
 }
 
 /**
+ * Compress an image File/Blob for Vision AI analysis, keeping tall phone screenshots legible.
+ */
+export async function compressImageForAnalysis(file, quality = 0.84) {
+  const loaded = await loadImageSource(file);
+  try {
+    const { source, width, height } = loaded;
+    const longEdge = Math.max(width, height);
+    const shortEdge = Math.min(width, height);
+    const aspect = shortEdge > 0 ? longEdge / shortEdge : 1;
+    // Tall screenshots (e.g. 1290x2796) become blurry if clamped to 1000px long edge.
+    const maxLong = aspect >= 1.6 ? 2048 : 1280;
+    const maxShort = 1280;
+    const scale = Math.min(1, maxLong / Math.max(1, longEdge), maxShort / Math.max(1, shortEdge));
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+
+    const webpCanvas = drawResizedCanvas(source, targetW, targetH);
+    const webpBlob = await new Promise((resolve) =>
+      webpCanvas.toBlob((blob) => resolve(blob), "image/webp", quality)
+    );
+    if (webpBlob && webpBlob.type === "image/webp") {
+      return { blob: webpBlob, ext: "webp", contentType: "image/webp" };
+    }
+
+    const jpegCanvas = drawResizedCanvas(source, targetW, targetH, "#ffffff");
+    const jpegBlob = await new Promise((resolve) =>
+      jpegCanvas.toBlob((blob) => resolve(blob), "image/jpeg", quality)
+    );
+    if (!jpegBlob) throw new Error("圖片轉換失敗");
+    return { blob: jpegBlob, ext: "jpg", contentType: "image/jpeg" };
+  } finally {
+    loaded.cleanup();
+  }
+}
+
+/**
  * Convert a Blob/File to raw base64 string (without data URL prefix).
  */
 export function blobToBase64(blob) {
@@ -135,12 +171,33 @@ export function isClipboardReadSupported() {
   );
 }
 
+const KNOWN_IMAGE_CDN_HOSTS = [
+  "pbs.twimg.com",
+  "cdninstagram.com",
+  "fbcdn.net",
+  "googleusercontent.com",
+  "im.uniqlo.com",
+  "image.uniqlo.com",
+  "tshop.r10s.jp",
+  "item-shopping.c.yimg.jp",
+  "m.media-amazon.com",
+  "images-fe.ssl-images-amazon.com",
+];
+
 function isLikelyImageUrl(rawUrl) {
   const safe = safeExternalUrl(rawUrl);
   if (!safe) return "";
   try {
     const u = new URL(safe);
-    if (/\.(png|jpe?g|webp|gif|avif|bmp)(\?|$)/i.test(u.pathname)) {
+    if (/\.(png|jpe?g|webp|gif|avif|bmp)$/i.test(u.pathname)) {
+      return safe;
+    }
+    const fmt = (u.searchParams.get("format") || u.searchParams.get("fm") || "").toLowerCase();
+    if (/^(png|jpe?g|webp|gif|avif|bmp)$/.test(fmt)) {
+      return safe;
+    }
+    const host = u.hostname.toLowerCase();
+    if (KNOWN_IMAGE_CDN_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
       return safe;
     }
   } catch {
@@ -152,7 +209,7 @@ function isLikelyImageUrl(rawUrl) {
 function extractImgSrcFromHtml(html) {
   const m = /<img[^>]+src=["']([^"']+)["']/i.exec(String(html || ""));
   if (!m) return "";
-  return safeExternalUrl(m[1]);
+  return safeExternalUrl(decodeBasicHtmlEntities(m[1]));
 }
 
 /**

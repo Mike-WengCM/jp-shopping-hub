@@ -26,18 +26,24 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
 }
 
 function isBlockedHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase().trim();
+  const lower = hostname.toLowerCase().trim().replace(/\.+$/, "");
   if (!lower || lower === "localhost" || lower.endsWith(".local") || lower.endsWith(".internal")) {
     return true;
   }
   if (lower.startsWith("[") || lower.includes(":")) return true;
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
   if (ipv4Match) {
-    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
+    const [a, b, c] = [Number(ipv4Match[1]), Number(ipv4Match[2]), Number(ipv4Match[3])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 169 && b === 254) return true; // link-local
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF / TEST-NET-1
+    if (a === 192 && b === 168) return true; // RFC1918
+    if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+    if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+    if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+    if (a >= 224) return true; // multicast & reserved
   }
   return false;
 }
@@ -413,6 +419,7 @@ Deno.serve(async (req) => {
       return jsonResponse({
         ok: false,
         error_code: "gemini_error",
+        http_status: resp.status,
         message: `AI 辨識服務暫時無法使用（HTTP ${resp.status}）`,
       });
     }

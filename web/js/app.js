@@ -3,6 +3,7 @@ import { DEFAULT_CATEGORIES, parseTagInput } from "./constants.js";
 import {
   blobToBase64,
   compressImageFile,
+  compressImageForAnalysis,
   extractClipboardImage,
   extractDroppedImage,
   readImageFromClipboard,
@@ -14,6 +15,7 @@ import {
   countActiveOutletChangesSecondaryFilters,
   countActiveOutletSecondaryFilters,
   countActiveShoppingSecondaryFilters,
+  createEmptyAutoFilledMeta,
   getAllCategories,
   getAllOwners,
   getAllTrips,
@@ -40,8 +42,10 @@ import {
   syncSettingsDraftFromState,
 } from "./state.js";
 import {
+  clearOfflineImageCache,
   clearSignedUrlCache,
   fetchAllPaged,
+  forgetSignedImageUrl,
   getCachedSignedImageUrl,
   getRuntimeConfig,
   getSignedImageUrl,
@@ -96,15 +100,39 @@ async function ensureItemImageFresh(item) {
   return (await getSignedImageUrl(item.image_path)) || safeExternalUrl(item.image_url);
 }
 
-async function loadAllData({ silent = false } = {}) {
+function mergeFetchedItemsWithInFlight(fetchedItems) {
+  const incoming = Array.isArray(fetchedItems) ? fetchedItems : [];
+  if (state.inFlightItemIds.size === 0) return sortShoppingItemsList(incoming);
+  const localById = new Map(state.items.map((it) => [it.id, it]));
+  const merged = incoming.map((row) => {
+    if (!state.inFlightItemIds.has(row.id)) return row;
+    const local = localById.get(row.id);
+    if (!local) return row;
+    return {
+      ...row,
+      is_bought: local.is_bought,
+      bought_at: local.bought_at,
+      quantity: local.quantity,
+    };
+  });
+  return sortShoppingItemsList(merged);
+}
+
+async function loadAllData({ silent = false, includeOutlet = true } = {}) {
   const supabase = getSupabase();
   if (!supabase || !state.session) return;
+  const seq = ++state.loadAllSeq;
 
   try {
     if (state.isOffline) {
       throw new Error("Offline");
     }
-    const [settingsRes, itemsRes, outletRes, changesRes] = await Promise.all([
+    const shouldFetchOutlet =
+      includeOutlet ||
+      state.outletProducts.length === 0 ||
+      Date.now() - state.lastOutletSyncAt > 5 * 60_000;
+
+    const tasks = [
       supabase.from("jp_app_settings").select("value").eq("key", "app_config").maybeSingle(),
       fetchAllPaged(() =>
         supabase
@@ -114,23 +142,30 @@ async function loadAllData({ silent = false } = {}) {
           .order("created_at", { ascending: false })
           .order("id", { ascending: true })
       ),
-      fetchAllPaged(() =>
+    ];
+    if (shouldFetchOutlet) {
+      tasks.push(
+        fetchAllPaged(() =>
+          supabase
+            .from("jp_outlet_products")
+            .select("*")
+            .eq("is_active", true)
+            .order("brand", { ascending: true })
+            .order("sale_price", { ascending: true, nullsFirst: false })
+            .order("url_key", { ascending: true })
+        ),
         supabase
-          .from("jp_outlet_products")
+          .from("jp_outlet_price_changes")
           .select("*")
-          .eq("is_active", true)
-          .order("brand", { ascending: true })
-          .order("sale_price", { ascending: true, nullsFirst: false })
-          .order("url_key", { ascending: true })
-      ),
-      supabase
-        .from("jp_outlet_price_changes")
-        .select("*")
-        .order("recorded_at", { ascending: false })
-        .limit(120),
-    ]);
+          .order("recorded_at", { ascending: false })
+          .limit(300)
+      );
+    }
 
-    if (itemsRes.error && outletRes.error && settingsRes.error) {
+    const [settingsRes, itemsRes, outletRes = null, changesRes = null] = await Promise.all(tasks);
+    if (seq !== state.loadAllSeq) return;
+
+    if (itemsRes.error && settingsRes.error && (!outletRes || outletRes.error)) {
       throw itemsRes.error;
     }
 
@@ -143,28 +178,36 @@ async function loadAllData({ silent = false } = {}) {
     if (itemsRes.error) {
       if (!silent) showToast(`讀取購物清單失敗：${itemsRes.error.message}`, true);
     } else {
-      state.items = sortShoppingItemsList(itemsRes.data || []);
+      state.items = mergeFetchedItemsWithInFlight(itemsRes.data || []);
       await resolveItemImages(state.items);
+      if (seq !== state.loadAllSeq) return;
     }
 
-    if (outletRes.error) {
-      if (!silent) showToast(`讀取 Outlet 商品失敗：${outletRes.error.message}`, true);
-    } else {
-      state.outletProducts = outletRes.data || [];
-      state.lastOutletSyncAt = Date.now();
+    if (outletRes) {
+      if (outletRes.error) {
+        if (!silent) showToast(`讀取 Outlet 商品失敗：${outletRes.error.message}`, true);
+      } else {
+        state.outletProducts = outletRes.data || [];
+        state.lastOutletSyncAt = Date.now();
+      }
     }
 
-    if (!changesRes.error) {
-      state.outletChanges = changesRes.data || [];
+    if (changesRes) {
+      if (changesRes.error) {
+        if (!silent) showToast(`讀取價格異動失敗：${changesRes.error.message}`, true);
+      } else {
+        state.outletChanges = changesRes.data || [];
+      }
     }
     state.usingOfflineCache = false;
     state.lastSyncAt = Date.now();
     saveOfflineCache(state.session.user.id);
   } catch (err) {
+    if (seq !== state.loadAllSeq) return;
     const cached = loadOfflineCache(state.session?.user?.id);
     if (cached) {
       if (cached.settings) applyLoadedSettings(cached.settings);
-      state.items = sortShoppingItemsList(Array.isArray(cached.items) ? cached.items : []);
+      state.items = mergeFetchedItemsWithInFlight(Array.isArray(cached.items) ? cached.items : []);
       state.outletProducts = Array.isArray(cached.outletProducts) ? cached.outletProducts : [];
       state.outletChanges = Array.isArray(cached.outletChanges) ? cached.outletChanges : [];
       state.usingOfflineCache = true;
@@ -177,7 +220,7 @@ async function loadAllData({ silent = false } = {}) {
 
 async function refreshOutletSilently() {
   const supabase = getSupabase();
-  if (!supabase || !state.session) return;
+  if (!supabase || !state.session || state.isOffline) return;
   try {
     const [outletRes, changesRes] = await Promise.all([
       fetchAllPaged(() =>
@@ -193,7 +236,7 @@ async function refreshOutletSilently() {
         .from("jp_outlet_price_changes")
         .select("*")
         .order("recorded_at", { ascending: false })
-        .limit(120),
+        .limit(300),
     ]);
     if (!outletRes.error) {
       state.outletProducts = outletRes.data || [];
@@ -213,7 +256,8 @@ async function refreshOutletSilently() {
 
 async function refreshShoppingAndSettingsSilently() {
   const supabase = getSupabase();
-  if (!supabase || !state.session) return;
+  if (!supabase || !state.session || state.isOffline) return;
+  const seq = state.loadAllSeq;
 
   const [settingsRes, itemsRes] = await Promise.all([
     supabase.from("jp_app_settings").select("value").eq("key", "app_config").maybeSingle(),
@@ -226,6 +270,7 @@ async function refreshShoppingAndSettingsSilently() {
         .order("id", { ascending: true })
     ),
   ]);
+  if (seq !== state.loadAllSeq) return;
 
   let settingsChanged = false;
   if (settingsRes.data?.value && typeof settingsRes.data.value === "object") {
@@ -235,8 +280,9 @@ async function refreshShoppingAndSettingsSilently() {
   }
 
   if (!itemsRes.error) {
-    state.items = sortShoppingItemsList(itemsRes.data || []);
+    state.items = mergeFetchedItemsWithInFlight(itemsRes.data || []);
     await resolveItemImages(state.items);
+    if (seq !== state.loadAllSeq) return;
   }
   state.usingOfflineCache = false;
   state.lastSyncAt = Date.now();
@@ -290,6 +336,10 @@ async function applyRealtimeItemChange(payload) {
   } else if (evt === "DELETE" && payload.old?.id) {
     const oldId = payload.old.id;
     state.items = state.items.filter((i) => i.id !== oldId);
+    if (state.lightbox?.isShoppingItem && state.lightbox.id === oldId) {
+      closeLightboxModal();
+      showToast("此商品已被刪除");
+    }
   } else {
     scheduleRealtimeRefresh();
     return;
@@ -442,22 +492,97 @@ function syncEditFetchBtn() {
   btn.textContent = state.editMetaFetching ? "讀取中" : "讀取";
 }
 
+function canAutoFillField(
+  currentVal,
+  trackedVal,
+  trackedSource,
+  incomingSource,
+  { allowUpgradeFrom = [] } = {}
+) {
+  if (!currentVal) return true;
+  if (!trackedVal || currentVal !== trackedVal) return false;
+  return trackedSource === incomingSource || allowUpgradeFrom.includes(trackedSource);
+}
+
+function shouldAdoptResolvedUrl(originalUrl, resolvedUrl) {
+  const cleanResolved = safeExternalUrl(resolvedUrl);
+  if (!cleanResolved || cleanResolved === originalUrl) return "";
+  try {
+    const u = new URL(cleanResolved);
+    // Avoid overwriting a product link with login/error redirects.
+    if (/\/(login|signin|sign-in|sign_in|ap\/signin|auth|error)\b/i.test(u.pathname)) {
+      return "";
+    }
+    return cleanResolved;
+  } catch {
+    return "";
+  }
+}
+
+function getEdgeFunctionHttpStatus(error) {
+  const status = Number(error?.context?.status);
+  return Number.isFinite(status) && status > 0 ? status : 0;
+}
+
+function formatMetaFetchError(data, error) {
+  if (error) {
+    const status = getEdgeFunctionHttpStatus(error);
+    if (status === 401) return "登入狀態已失效，請重新登入後再試";
+    if (status === 404) return "尚未部署 fetch-url-meta 函式，無法自動讀取網址";
+    if (status >= 500) return `網址讀取服務異常（HTTP ${status}），請稍後重試`;
+    return "無法連線至網址讀取服務，可按「重抓」或手動填寫";
+  }
+  if (data?.message) return String(data.message);
+  return "無法自動讀取該網頁資訊，可按「重抓」或手動填寫";
+}
+
+function formatImageAnalyzeError(data, error, { auto = false } = {}) {
+  if (error) {
+    const status = getEdgeFunctionHttpStatus(error);
+    if (status === 401) return "登入狀態已失效，請重新登入後再試";
+    if (status === 404) return auto ? "" : "尚未部署 analyze-product-image 函式";
+    if (status >= 500) return `AI 辨識服務異常（HTTP ${status}），請稍後重試`;
+    return "連線 AI 辨識服務失敗，可稍後重試或手動填寫";
+  }
+  if (data?.error_code === "not_configured") {
+    return auto ? "" : "尚未設定 GEMINI_API_KEY，無法使用 AI 辨識";
+  }
+  return String(data?.message || "未辨識出可用商品資訊，可手動填寫");
+}
+
 function clearStaleAutoFilledDraftFields() {
-  if (state.autoFilledMeta.title && state.draftTitle.trim() === state.autoFilledMeta.title) {
+  const isUrlSourced = (src) => src === "url" || src === "share";
+  if (
+    isUrlSourced(state.autoFilledMeta.titleSource) &&
+    state.autoFilledMeta.title &&
+    state.draftTitle.trim() === state.autoFilledMeta.title
+  ) {
     state.draftTitle = "";
     const titleEl = document.getElementById("draft-title");
     if (titleEl && titleEl.value.trim() === state.autoFilledMeta.title) titleEl.value = "";
     state.autoFilledMeta.title = "";
+    state.autoFilledMeta.titleSource = "";
   }
-  if (!state.draftImageFile && state.autoFilledMeta.imageUrl && state.draftImageUrl === state.autoFilledMeta.imageUrl) {
+  if (
+    !state.draftImageFile &&
+    isUrlSourced(state.autoFilledMeta.imageSource) &&
+    state.autoFilledMeta.imageUrl &&
+    state.draftImageUrl === state.autoFilledMeta.imageUrl
+  ) {
     state.draftImageUrl = "";
     state.autoFilledMeta.imageUrl = "";
+    state.autoFilledMeta.imageSource = "";
   }
-  if (state.autoFilledMeta.priceJpy && state.draftPriceJpy.trim() === state.autoFilledMeta.priceJpy) {
+  if (
+    isUrlSourced(state.autoFilledMeta.priceSource) &&
+    state.autoFilledMeta.priceJpy &&
+    state.draftPriceJpy.trim() === state.autoFilledMeta.priceJpy
+  ) {
     state.draftPriceJpy = "";
     const priceEl = document.getElementById("draft-price");
     if (priceEl && priceEl.value.trim() === state.autoFilledMeta.priceJpy) priceEl.value = "";
     state.autoFilledMeta.priceJpy = "";
+    state.autoFilledMeta.priceSource = "";
     updateDraftTwdHint();
   }
 }
@@ -486,30 +611,54 @@ async function handleFetchUrlMeta(rawUrl, { force = false } = {}) {
       return;
     }
 
-    const canReplaceTitle =
-      !state.draftTitle.trim() ||
-      (Boolean(state.autoFilledMeta.title) && state.draftTitle.trim() === state.autoFilledMeta.title);
+    const canReplaceTitle = canAutoFillField(
+      state.draftTitle.trim(),
+      state.autoFilledMeta.title,
+      state.autoFilledMeta.titleSource,
+      "url",
+      { allowUpgradeFrom: ["share"] }
+    );
     const canReplaceImage =
       !state.draftImageFile &&
-      (!state.draftImageUrl ||
-        (Boolean(state.autoFilledMeta.imageUrl) && state.draftImageUrl === state.autoFilledMeta.imageUrl));
-    const canReplacePrice =
-      !state.draftPriceJpy.trim() ||
-      (Boolean(state.autoFilledMeta.priceJpy) && state.draftPriceJpy.trim() === state.autoFilledMeta.priceJpy);
+      canAutoFillField(
+        state.draftImageUrl,
+        state.autoFilledMeta.imageUrl,
+        state.autoFilledMeta.imageSource,
+        "url",
+        { allowUpgradeFrom: ["share"] }
+      );
+    const canReplacePrice = canAutoFillField(
+      state.draftPriceJpy.trim(),
+      state.autoFilledMeta.priceJpy,
+      state.autoFilledMeta.priceSource,
+      "url",
+      { allowUpgradeFrom: ["share"] }
+    );
 
     if (!error && data && data.ok) {
       const filled = [];
+      const expandedUrl = shouldAdoptResolvedUrl(cleanUrl, data.resolved_url);
+      if (expandedUrl) {
+        state.draftUrl = expandedUrl;
+        state.lastFetchedMetaUrl = expandedUrl;
+        const urlEl = document.getElementById("draft-url");
+        if (urlEl) urlEl.value = expandedUrl;
+        filled.push("已展開短網址");
+      }
+
       if (canReplaceTitle) {
         const nextTitle = String(data.title || "").trim();
         if (nextTitle) {
           state.draftTitle = nextTitle;
           state.autoFilledMeta.title = nextTitle;
+          state.autoFilledMeta.titleSource = "url";
           const titleEl = document.getElementById("draft-title");
           if (titleEl) titleEl.value = nextTitle;
           filled.push("標題");
-        } else if (urlChanged) {
+        } else if (urlChanged && state.autoFilledMeta.titleSource === "url") {
           state.draftTitle = "";
           state.autoFilledMeta.title = "";
+          state.autoFilledMeta.titleSource = "";
           const titleEl = document.getElementById("draft-title");
           if (titleEl) titleEl.value = "";
         }
@@ -519,10 +668,12 @@ async function handleFetchUrlMeta(rawUrl, { force = false } = {}) {
         if (safeImg) {
           state.draftImageUrl = safeImg;
           state.autoFilledMeta.imageUrl = safeImg;
+          state.autoFilledMeta.imageSource = "url";
           filled.push("封面圖");
-        } else if (urlChanged) {
+        } else if (urlChanged && state.autoFilledMeta.imageSource === "url") {
           state.draftImageUrl = "";
           state.autoFilledMeta.imageUrl = "";
+          state.autoFilledMeta.imageSource = "";
         }
       }
       if (canReplacePrice) {
@@ -530,26 +681,42 @@ async function handleFetchUrlMeta(rawUrl, { force = false } = {}) {
           const nextPrice = String(data.price_jpy);
           state.draftPriceJpy = nextPrice;
           state.autoFilledMeta.priceJpy = nextPrice;
+          state.autoFilledMeta.priceSource = "url";
           const priceEl = document.getElementById("draft-price");
           if (priceEl) priceEl.value = nextPrice;
           updateDraftTwdHint();
           filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
-        } else if (urlChanged) {
+        } else if (urlChanged && state.autoFilledMeta.priceSource === "url") {
           state.draftPriceJpy = "";
           state.autoFilledMeta.priceJpy = "";
+          state.autoFilledMeta.priceSource = "";
           const priceEl = document.getElementById("draft-price");
           if (priceEl) priceEl.value = "";
           updateDraftTwdHint();
         }
       }
+      const httpImgHint =
+        data.image_insecure && state.draftImageUrl.startsWith("http://")
+          ? "（封面圖為 http，可能被瀏覽器擋下）"
+          : "";
       state.metaStatusText = filled.length
-        ? `已帶入：${filled.join("、")}`
-        : "已讀取網頁，但未偵測到可自動帶入的標題或圖片";
+        ? `已帶入：${filled.join("、")}${httpImgHint}`
+        : `已讀取網頁，但未偵測到可自動帶入的標題或圖片${httpImgHint}`;
       state.metaStatusIsError = false;
       updateComposerDupWarning();
     } else {
       if (urlChanged) clearStaleAutoFilledDraftFields();
-      state.metaStatusText = "無法自動讀取該網頁資訊，可按「重抓」或手動填寫";
+      if (data && (data.error_code === "http_error" || data.error_code === "no_metadata")) {
+        const expandedUrl = shouldAdoptResolvedUrl(cleanUrl, data.resolved_url);
+        if (expandedUrl) {
+          state.draftUrl = expandedUrl;
+          state.lastFetchedMetaUrl = expandedUrl;
+          const urlEl = document.getElementById("draft-url");
+          if (urlEl) urlEl.value = expandedUrl;
+          updateComposerDupWarning();
+        }
+      }
+      state.metaStatusText = formatMetaFetchError(data, error);
       state.metaStatusIsError = true;
     }
   } catch {
@@ -572,6 +739,7 @@ async function handleEditFetchMeta() {
   const draft = state.editingDraft;
   const editing = state.editingItem;
   if (!draft || !editing) return;
+  const editingId = editing.id;
   const { url: extractedUrl, titleHint } = extractShareTextAndUrl(draft.product_url);
   const cleanUrl = extractedUrl || safeExternalUrl(draft.product_url);
   if (!cleanUrl) {
@@ -585,6 +753,7 @@ async function handleEditFetchMeta() {
     if (!draft.title.trim() && titleHint) {
       draft.title = titleHint;
       state.editAutoFilledMeta.title = titleHint;
+      state.editAutoFilledMeta.titleSource = "share";
       const titleInput = document.getElementById("edit-title");
       if (titleInput) titleInput.value = titleHint;
     }
@@ -594,23 +763,45 @@ async function handleEditFetchMeta() {
   if (!supabase) return;
 
   const urlChangedFromOriginal = safeExternalUrl(editing.product_url) !== cleanUrl;
+  const reqSeq = ++state.editMetaRequestSeq;
   state.editMetaFetching = true;
   syncEditFetchBtn();
   try {
     const { data, error } = await supabase.functions.invoke("fetch-url-meta", {
       body: { url: cleanUrl },
     });
-    if (!state.editingDraft || !state.editingItem) return;
+    if (
+      reqSeq !== state.editMetaRequestSeq ||
+      !state.editingDraft ||
+      !state.editingItem ||
+      state.editingItem.id !== editingId
+    ) {
+      return;
+    }
     if (!error && data && data.ok) {
       const filled = [];
+      const expandedUrl = shouldAdoptResolvedUrl(cleanUrl, data.resolved_url);
+      if (expandedUrl && safeExternalUrl(draft.product_url) === cleanUrl) {
+        draft.product_url = expandedUrl;
+        const urlInput = document.getElementById("edit-url");
+        if (urlInput) urlInput.value = expandedUrl;
+        filled.push("已展開短網址");
+      }
+
       const curTitle = String(draft.title || "").trim();
       const canReplaceTitle =
-        !curTitle ||
-        (Boolean(state.editAutoFilledMeta.title) && curTitle === state.editAutoFilledMeta.title) ||
+        canAutoFillField(
+          curTitle,
+          state.editAutoFilledMeta.title,
+          state.editAutoFilledMeta.titleSource,
+          "url",
+          { allowUpgradeFrom: ["share"] }
+        ) ||
         (urlChangedFromOriginal && curTitle === String(editing.title || "").trim());
       if (canReplaceTitle && data.title) {
         draft.title = String(data.title).trim();
         state.editAutoFilledMeta.title = draft.title;
+        state.editAutoFilledMeta.titleSource = "url";
         const titleInput = document.getElementById("edit-title");
         if (titleInput) titleInput.value = draft.title;
         filled.push("標題");
@@ -618,12 +809,18 @@ async function handleEditFetchMeta() {
 
       const curPrice = String(draft.price_jpy ?? "").trim();
       const canReplacePrice =
-        !curPrice ||
-        (Boolean(state.editAutoFilledMeta.priceJpy) && curPrice === state.editAutoFilledMeta.priceJpy) ||
+        canAutoFillField(
+          curPrice,
+          state.editAutoFilledMeta.priceJpy,
+          state.editAutoFilledMeta.priceSource,
+          "url",
+          { allowUpgradeFrom: ["share"] }
+        ) ||
         (urlChangedFromOriginal && curPrice === String(editing.price_jpy ?? "").trim());
       if (canReplacePrice && typeof data.price_jpy === "number" && data.price_jpy > 0) {
         draft.price_jpy = String(data.price_jpy);
         state.editAutoFilledMeta.priceJpy = draft.price_jpy;
+        state.editAutoFilledMeta.priceSource = "url";
         const priceInput = document.getElementById("edit-price");
         if (priceInput) priceInput.value = draft.price_jpy;
         filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
@@ -633,8 +830,16 @@ async function handleEditFetchMeta() {
         !state.editImageFile &&
         (!state.editImagePreview ||
           state.removeEditImage ||
-          (Boolean(state.editAutoFilledMeta.imageUrl) && state.editImagePreview === state.editAutoFilledMeta.imageUrl) ||
-          (urlChangedFromOriginal && !editing.image_path && state.editImagePreview === safeExternalUrl(editing.image_url)));
+          canAutoFillField(
+            state.editImagePreview,
+            state.editAutoFilledMeta.imageUrl,
+            state.editAutoFilledMeta.imageSource,
+            "url",
+            { allowUpgradeFrom: ["share"] }
+          ) ||
+          (urlChangedFromOriginal &&
+            !editing.image_path &&
+            state.editImagePreview === safeExternalUrl(editing.image_url)));
       if (canReplaceImage && data.image_url) {
         const safeImg = safeExternalUrl(data.image_url);
         if (safeImg) {
@@ -642,20 +847,33 @@ async function handleEditFetchMeta() {
           state.editImagePreview = safeImg;
           state.editImageUrl = safeImg;
           state.editAutoFilledMeta.imageUrl = safeImg;
+          state.editAutoFilledMeta.imageSource = "url";
           state.removeEditImage = false;
           updateEditMediaRow();
           filled.push("封面圖");
         }
       }
-      showToast(filled.length ? `已帶入：${filled.join("、")}` : "已讀取網頁（現有欄位皆已有內容）");
+      const httpImgHint =
+        data.image_insecure && state.editImageUrl.startsWith("http://")
+          ? "（封面圖為 http，可能被擋下）"
+          : "";
+      showToast(
+        filled.length
+          ? `已帶入：${filled.join("、")}${httpImgHint}`
+          : "已讀取網頁（現有欄位皆已有內容）"
+      );
     } else {
-      showToast("無法自動讀取該網頁資訊，請手動填寫", true);
+      showToast(formatMetaFetchError(data, error), true);
     }
   } catch {
-    showToast("讀取網址時發生錯誤", true);
+    if (reqSeq === state.editMetaRequestSeq && state.editingItem?.id === editingId) {
+      showToast("讀取網址時發生錯誤", true);
+    }
   } finally {
-    state.editMetaFetching = false;
-    syncEditFetchBtn();
+    if (reqSeq === state.editMetaRequestSeq) {
+      state.editMetaFetching = false;
+      syncEditFetchBtn();
+    }
   }
 }
 
@@ -843,6 +1061,7 @@ async function deleteShoppingItemById(itemId, { skipConfirm = false } = {}) {
     if (error) throw error;
     if (item.image_path) {
       await supabase.storage.from(STORAGE_BUCKET).remove([item.image_path]).catch(() => {});
+      forgetSignedImageUrl(item.image_path);
     }
     state.items = state.items.filter((i) => i.id !== itemId);
     saveOfflineCache(state.session?.user?.id);
@@ -867,7 +1086,8 @@ function isCoarsePointerDevice() {
 async function prepareImageAnalysisPayload(file, imageUrl) {
   const categories = state.settings.categories.slice(0, 30);
   if (file) {
-    const { blob, contentType } = await compressImageFile(file, 1000, 0.82);
+    // Keep tall mobile screenshots sharper so small kanji & JPY price tags stay legible for Vision AI.
+    const { blob, contentType } = await compressImageForAnalysis(file, 0.84);
     const base64 = await blobToBase64(blob);
     return { image_base64: base64, mime_type: contentType, categories };
   }
@@ -912,6 +1132,7 @@ async function handleAnalyzeDraftImage({ auto = false } = {}) {
 
   const reqSeq = ++state.imageAnalysisSeq;
   state.imageAnalyzing = true;
+  state.imageAnalysisIsAuto = Boolean(auto);
   state.imageStatusText = "";
   state.imageStatusIsError = false;
   updateComposerMediaRow();
@@ -919,38 +1140,37 @@ async function handleAnalyzeDraftImage({ auto = false } = {}) {
   try {
     const payload = await prepareImageAnalysisPayload(state.draftImageFile, state.draftImageUrl);
     if (!payload || reqSeq !== state.imageAnalysisSeq) return;
+    // Re-check privacy right before network upload in case the user toggled it during compression.
+    if (auto && state.draftPrivate) {
+      state.imageStatusText = "私密項目不自動雲端辨識，需要時可點「AI 辨識」";
+      state.imageStatusIsError = false;
+      return;
+    }
 
     const { data, error } = await supabase.functions.invoke("analyze-product-image", {
       body: payload,
     });
     if (reqSeq !== state.imageAnalysisSeq) return;
 
-    if (error) {
-      state.imageStatusText = "AI 辨識暫時無法使用，可稍後重試或手動填寫";
-      state.imageStatusIsError = true;
-      return;
-    }
-
-    if (!data?.ok) {
-      if (data?.error_code === "not_configured") {
-        state.imageStatusText = auto ? "" : "尚未設定 GEMINI_API_KEY，無法使用 AI 辨識";
-        state.imageStatusIsError = !auto;
-      } else {
-        state.imageStatusText = String(data?.message || "未辨識出可用商品資訊，可手動填寫");
-        state.imageStatusIsError = Boolean(data?.error_code);
-      }
+    if (error || !data?.ok) {
+      state.imageStatusText = formatImageAnalyzeError(data, error, { auto });
+      state.imageStatusIsError = Boolean(error) || (data?.error_code !== "not_configured" ? Boolean(data?.error_code) : !auto);
       return;
     }
 
     const filled = [];
     const curTitle = state.draftTitle.trim();
-    const canReplaceTitle =
-      !curTitle ||
-      (Boolean(state.autoFilledMeta.title) && curTitle === state.autoFilledMeta.title);
+    const canReplaceTitle = canAutoFillField(
+      curTitle,
+      state.autoFilledMeta.title,
+      state.autoFilledMeta.titleSource,
+      "ai"
+    );
     if (canReplaceTitle && data.title) {
       const nextTitle = String(data.title).trim();
       state.draftTitle = nextTitle;
       state.autoFilledMeta.title = nextTitle;
+      state.autoFilledMeta.titleSource = "ai";
       const titleEl = document.getElementById("draft-title");
       if (titleEl) titleEl.value = nextTitle;
       filled.push("名稱");
@@ -961,22 +1181,29 @@ async function handleAnalyzeDraftImage({ auto = false } = {}) {
       Boolean(nextCategory) &&
       state.settings.categories.includes(nextCategory) &&
       (!state.draftCategoryTouched ||
-        (Boolean(state.autoFilledMeta.category) && state.draftCategory === state.autoFilledMeta.category));
+        (state.autoFilledMeta.categorySource === "ai" &&
+          Boolean(state.autoFilledMeta.category) &&
+          state.draftCategory === state.autoFilledMeta.category));
     if (canReplaceCategory && state.draftCategory !== nextCategory) {
       state.draftCategory = nextCategory;
       state.autoFilledMeta.category = nextCategory;
+      state.autoFilledMeta.categorySource = "ai";
       syncDraftCategoryPickersDom();
       filled.push(`分類（${nextCategory}）`);
     }
 
     const curPrice = state.draftPriceJpy.trim();
-    const canReplacePrice =
-      !curPrice ||
-      (Boolean(state.autoFilledMeta.priceJpy) && curPrice === state.autoFilledMeta.priceJpy);
+    const canReplacePrice = canAutoFillField(
+      curPrice,
+      state.autoFilledMeta.priceJpy,
+      state.autoFilledMeta.priceSource,
+      "ai"
+    );
     if (canReplacePrice && typeof data.price_jpy === "number" && data.price_jpy > 0) {
       const nextPrice = String(data.price_jpy);
       state.draftPriceJpy = nextPrice;
       state.autoFilledMeta.priceJpy = nextPrice;
+      state.autoFilledMeta.priceSource = "ai";
       const priceEl = document.getElementById("draft-price");
       if (priceEl) priceEl.value = nextPrice;
       updateDraftTwdHint();
@@ -986,13 +1213,17 @@ async function handleAnalyzeDraftImage({ auto = false } = {}) {
     }
 
     const curNote = state.draftNote.trim();
-    const canReplaceNote =
-      !curNote ||
-      (Boolean(state.autoFilledMeta.note) && curNote === state.autoFilledMeta.note);
+    const canReplaceNote = canAutoFillField(
+      curNote,
+      state.autoFilledMeta.note,
+      state.autoFilledMeta.noteSource,
+      "ai"
+    );
     if (canReplaceNote && data.note) {
       const nextNote = String(data.note).trim();
       state.draftNote = nextNote;
       state.autoFilledMeta.note = nextNote;
+      state.autoFilledMeta.noteSource = "ai";
       const noteEl = document.getElementById("draft-note");
       if (noteEl) noteEl.value = nextNote;
       state.draftExtraOpen = true;
@@ -1014,6 +1245,7 @@ async function handleAnalyzeDraftImage({ auto = false } = {}) {
   } finally {
     if (reqSeq === state.imageAnalysisSeq) {
       state.imageAnalyzing = false;
+      state.imageAnalysisIsAuto = false;
       updateComposerMediaRow();
     }
   }
@@ -1024,6 +1256,7 @@ async function handleAnalyzeEditImage() {
   const draft = state.editingDraft;
   const editing = state.editingItem;
   if (!draft || !editing) return;
+  const editingId = editing.id;
   const imgUrl = state.removeEditImage ? "" : (state.editImageUrl || state.editImagePreview || getItemImageSrc(editing));
   if (!state.editImageFile && !safeExternalUrl(imgUrl)) {
     showToast("請先附上商品圖片再進行辨識", true);
@@ -1041,15 +1274,28 @@ async function handleAnalyzeEditImage() {
 
   try {
     const payload = await prepareImageAnalysisPayload(state.editImageFile, imgUrl);
-    if (!payload || reqSeq !== state.editImageAnalysisSeq || !state.editingDraft) return;
+    if (
+      !payload ||
+      reqSeq !== state.editImageAnalysisSeq ||
+      !state.editingDraft ||
+      state.editingItem?.id !== editingId
+    ) {
+      return;
+    }
 
     const { data, error } = await supabase.functions.invoke("analyze-product-image", {
       body: payload,
     });
-    if (reqSeq !== state.editImageAnalysisSeq || !state.editingDraft) return;
+    if (
+      reqSeq !== state.editImageAnalysisSeq ||
+      !state.editingDraft ||
+      state.editingItem?.id !== editingId
+    ) {
+      return;
+    }
 
     if (error || !data?.ok) {
-      state.editImageStatusText = String(data?.message || "AI 辨識暫時無法使用，請手動填寫");
+      state.editImageStatusText = formatImageAnalyzeError(data, error, { auto: false });
       state.editImageStatusIsError = true;
       return;
     }
@@ -1057,13 +1303,18 @@ async function handleAnalyzeEditImage() {
     const filled = [];
     const curTitle = String(state.editingDraft.title || "").trim();
     const canReplaceTitle =
-      !curTitle ||
       curTitle === "未命名商品" ||
-      (Boolean(state.editAutoFilledMeta.title) && curTitle === state.editAutoFilledMeta.title);
+      canAutoFillField(
+        curTitle,
+        state.editAutoFilledMeta.title,
+        state.editAutoFilledMeta.titleSource,
+        "ai"
+      );
     if (canReplaceTitle && data.title) {
       const nextTitle = String(data.title).trim();
       state.editingDraft.title = nextTitle;
       state.editAutoFilledMeta.title = nextTitle;
+      state.editAutoFilledMeta.titleSource = "ai";
       const el = document.getElementById("edit-title");
       if (el) el.value = nextTitle;
       filled.push("名稱");
@@ -1076,36 +1327,47 @@ async function handleAnalyzeEditImage() {
       state.settings.categories.includes(nextCategory) &&
       (!curCat ||
         curCat === "其他" ||
-        (Boolean(state.editAutoFilledMeta.category) && curCat === state.editAutoFilledMeta.category));
+        (state.editAutoFilledMeta.categorySource === "ai" &&
+          Boolean(state.editAutoFilledMeta.category) &&
+          curCat === state.editAutoFilledMeta.category));
     if (canReplaceCat && curCat !== nextCategory) {
       state.editingDraft.category = nextCategory;
       state.editAutoFilledMeta.category = nextCategory;
+      state.editAutoFilledMeta.categorySource = "ai";
       const el = document.getElementById("edit-category");
       if (el) el.value = nextCategory;
       filled.push(`分類（${nextCategory}）`);
     }
 
     const curPrice = String(state.editingDraft.price_jpy ?? "").trim();
-    const canReplacePrice =
-      !curPrice ||
-      (Boolean(state.editAutoFilledMeta.priceJpy) && curPrice === state.editAutoFilledMeta.priceJpy);
+    const canReplacePrice = canAutoFillField(
+      curPrice,
+      state.editAutoFilledMeta.priceJpy,
+      state.editAutoFilledMeta.priceSource,
+      "ai"
+    );
     if (canReplacePrice && typeof data.price_jpy === "number" && data.price_jpy > 0) {
       const nextPrice = String(data.price_jpy);
       state.editingDraft.price_jpy = nextPrice;
       state.editAutoFilledMeta.priceJpy = nextPrice;
+      state.editAutoFilledMeta.priceSource = "ai";
       const el = document.getElementById("edit-price");
       if (el) el.value = nextPrice;
       filled.push(`日幣 ¥${data.price_jpy.toLocaleString("en-US")}`);
     }
 
     const curNote = String(state.editingDraft.note || "").trim();
-    const canReplaceNote =
-      !curNote ||
-      (Boolean(state.editAutoFilledMeta.note) && curNote === state.editAutoFilledMeta.note);
+    const canReplaceNote = canAutoFillField(
+      curNote,
+      state.editAutoFilledMeta.note,
+      state.editAutoFilledMeta.noteSource,
+      "ai"
+    );
     if (canReplaceNote && data.note) {
       const nextNote = String(data.note).trim();
       state.editingDraft.note = nextNote;
       state.editAutoFilledMeta.note = nextNote;
+      state.editAutoFilledMeta.noteSource = "ai";
       const el = document.getElementById("edit-note");
       if (el) el.value = nextNote;
       filled.push("備註");
@@ -1116,7 +1378,7 @@ async function handleAnalyzeEditImage() {
       : "AI 已辨識（現有欄位皆已有內容）";
     state.editImageStatusIsError = false;
   } catch {
-    if (reqSeq === state.editImageAnalysisSeq) {
+    if (reqSeq === state.editImageAnalysisSeq && state.editingItem?.id === editingId) {
       state.editImageStatusText = "AI 辨識失敗，請稍後再試";
       state.editImageStatusIsError = true;
     }
@@ -1149,11 +1411,12 @@ async function openEditModal(item) {
   state.editImageUrl = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
+  state.editMetaRequestSeq += 1;
   state.editImageAnalyzing = false;
   state.editImageStatusText = "";
   state.editImageStatusIsError = false;
   state.editImageAnalysisSeq += 1;
-  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "", category: "", note: "" };
+  state.editAutoFilledMeta = createEmptyAutoFilledMeta();
   state.editDeleteConfirmArmed = false;
   renderModalRoot();
   if (!isCoarsePointerDevice()) {
@@ -1171,11 +1434,12 @@ function closeEditModal() {
   state.editImageUrl = "";
   state.removeEditImage = false;
   state.editMetaFetching = false;
+  state.editMetaRequestSeq += 1;
   state.editImageAnalyzing = false;
   state.editImageStatusText = "";
   state.editImageStatusIsError = false;
   state.editImageAnalysisSeq += 1;
-  state.editAutoFilledMeta = { title: "", imageUrl: "", priceJpy: "", category: "", note: "" };
+  state.editAutoFilledMeta = createEmptyAutoFilledMeta();
   state.editDeleteConfirmArmed = false;
   renderModalRoot();
   const prev = state.lastFocusBeforeModal;
@@ -2285,6 +2549,8 @@ async function consumePendingWebShare() {
     }
     if (resolvedTitle && !state.draftTitle.trim()) {
       state.draftTitle = resolvedTitle;
+      state.autoFilledMeta.title = resolvedTitle;
+      state.autoFilledMeta.titleSource = "share";
     }
     if (sharedFile) {
       revokeDraftPreview();
@@ -2412,7 +2678,7 @@ function bindGlobalEventsOnce() {
       target.disabled = true;
       target.innerHTML = renderTopbarRefreshContent(true);
       try {
-        await loadAllData();
+        await loadAllData({ includeOutlet: state.activeTab === "outlet" });
         showToast("已重新同步最新資料");
       } finally {
         state.refreshing = false;
@@ -2426,6 +2692,7 @@ function bindGlobalEventsOnce() {
       const supabase = getSupabase();
       if (supabase) await supabase.auth.signOut();
       clearSignedUrlCache();
+      await clearOfflineImageCache();
       resetSessionState();
       render();
       return;
@@ -2472,8 +2739,10 @@ function bindGlobalEventsOnce() {
       state.draftImagePreview = "";
       state.draftImageUrl = "";
       state.autoFilledMeta.imageUrl = "";
+      state.autoFilledMeta.imageSource = "";
       state.imageAnalysisSeq += 1;
       state.imageAnalyzing = false;
+      state.imageAnalysisIsAuto = false;
       state.imageStatusText = "";
       state.imageStatusIsError = false;
       const fileEl = document.getElementById("draft-file");
@@ -2876,19 +3145,40 @@ function bindGlobalEventsOnce() {
   root.addEventListener("input", (e) => {
     const el = e.target;
     if (el.id === "draft-title") {
-      state.draftTitle = el.value;
+      // If a companion pastes a share text or URL into the title field, move the URL over and fetch metadata.
+      const { url: extractedUrl, titleHint } = extractShareTextAndUrl(el.value);
+      if (extractedUrl && !state.draftUrl.trim()) {
+        state.draftUrl = extractedUrl;
+        const urlEl = document.getElementById("draft-url");
+        if (urlEl) urlEl.value = extractedUrl;
+        el.value = titleHint;
+        state.draftTitle = titleHint;
+        if (titleHint) {
+          state.autoFilledMeta.title = titleHint;
+          state.autoFilledMeta.titleSource = "share";
+        }
+        syncDraftRefetchBtn();
+        clearTimeout(urlMetaTimer);
+        urlMetaTimer = setTimeout(() => handleFetchUrlMeta(extractedUrl), 300);
+      } else {
+        state.draftTitle = el.value;
+      }
       syncComposerDraftBadge();
       updateComposerDupWarning();
     } else if (el.id === "draft-url") {
       const { url: extractedUrl, titleHint } = extractShareTextAndUrl(el.value);
       if (extractedUrl && extractedUrl !== el.value.trim()) {
         el.value = extractedUrl;
-        const canReplaceTitle =
-          !state.draftTitle.trim() ||
-          (Boolean(state.autoFilledMeta.title) && state.draftTitle.trim() === state.autoFilledMeta.title);
+        const canReplaceTitle = canAutoFillField(
+          state.draftTitle.trim(),
+          state.autoFilledMeta.title,
+          state.autoFilledMeta.titleSource,
+          "share"
+        );
         if (canReplaceTitle && titleHint) {
           state.draftTitle = titleHint;
           state.autoFilledMeta.title = titleHint;
+          state.autoFilledMeta.titleSource = "share";
           const titleEl = document.getElementById("draft-title");
           if (titleEl) titleEl.value = titleHint;
         }
@@ -2982,6 +3272,14 @@ function bindGlobalEventsOnce() {
       updateShoppingResults();
     } else if (el.id === "draft-private") {
       state.draftPrivate = el.checked;
+      if (el.checked && state.imageAnalyzing && state.imageAnalysisIsAuto) {
+        state.imageAnalysisSeq += 1;
+        state.imageAnalyzing = false;
+        state.imageAnalysisIsAuto = false;
+        state.imageStatusText = "私密項目不自動雲端辨識，需要時可點「AI 辨識」";
+        state.imageStatusIsError = false;
+        updateComposerMediaRow();
+      }
     } else if (el.id === "outlet-add-private") {
       state.outletAddPrivate = el.checked;
     } else if (el.id === "export-include-private") {
@@ -3239,6 +3537,7 @@ async function bootstrap() {
     } else if (!nextId && prevId) {
       teardownRealtime();
       clearSignedUrlCache();
+      clearOfflineImageCache();
       resetSessionState();
       render();
     }
