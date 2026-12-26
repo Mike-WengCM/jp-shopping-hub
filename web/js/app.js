@@ -58,6 +58,7 @@ import {
   escapeHtml,
   extractShareTextAndUrl,
   formatJpy,
+  formatTaipeiShortDateTime,
   safeExternalUrl,
   showToast,
 } from "./utils.js";
@@ -1639,7 +1640,7 @@ async function insertOutletItemToShoppingList({
     saveOfflineCache(state.session.user.id);
     const notes = [ownerName, isPrivate ? "🔒 僅自己" : ""].filter(Boolean).join("・");
     if (isPrivate && !state.privateRevealed) {
-      showToast(`已將「${name}」加入購物清單（🔒 防窺隱藏中）`);
+      showToast(`已私密加入「${name}」（目前隱藏中，點頁首「防窺隱藏中」可查看）`);
     } else {
       showToast(`已將「${name}」加入購物清單${notes ? `（${notes}）` : ""}`);
     }
@@ -1913,9 +1914,12 @@ function renderShellHtml() {
   else if (state.activeTab === "outlet") mainHtml = renderOutletTab();
   else mainHtml = renderSettingsTab();
 
+  const lastSyncText = state.lastSyncAt > 0
+    ? `（最後同步 ${formatTaipeiShortDateTime(new Date(state.lastSyncAt).toISOString())}）`
+    : "";
   const offlineBanner =
     state.isOffline || state.usingOfflineCache
-      ? `<div class="offline-banner" role="status">目前為離線／快取唯讀模式，顯示上次同步的資料；恢復連線後將自動同步。</div>`
+      ? `<div class="offline-banner" role="status">目前為離線／快取唯讀模式，顯示上次同步的資料${lastSyncText}；恢復連線後將自動同步。</div>`
       : "";
 
   return `
@@ -1926,10 +1930,10 @@ function renderShellHtml() {
           <span>日本購物清單</span>
         </div>
 
-        <nav class="nav-segmented" role="tablist" aria-label="主要功能分頁">
-          <button type="button" class="nav-tab" data-tab="shopping" aria-selected="${state.activeTab === "shopping"}">購物清單</button>
-          <button type="button" class="nav-tab" data-tab="outlet" aria-selected="${state.activeTab === "outlet"}">Outlet 追蹤</button>
-          <button type="button" class="nav-tab" data-tab="settings" aria-selected="${state.activeTab === "settings"}">設定與備份</button>
+        <nav class="nav-segmented" aria-label="主要功能分頁">
+          <button type="button" class="nav-tab" data-tab="shopping" ${state.activeTab === "shopping" ? 'aria-current="page"' : ""}>購物清單</button>
+          <button type="button" class="nav-tab" data-tab="outlet" ${state.activeTab === "outlet" ? 'aria-current="page"' : ""}>Outlet 追蹤</button>
+          <button type="button" class="nav-tab" data-tab="settings" ${state.activeTab === "settings" ? 'aria-current="page"' : ""}>設定與備份</button>
         </nav>
 
         <div class="topbar-actions">
@@ -2106,11 +2110,13 @@ function syncComposerMobileState() {
 }
 
 function syncComposerDraftBadge() {
-  const headLeft = document.querySelector("#shopping-composer .composer-head-left");
-  if (!headLeft) return;
+  const composer = document.getElementById("shopping-composer");
+  const headLeft = composer?.querySelector(".composer-head-left");
   const hasDraft = Boolean(
     state.draftTitle.trim() || state.draftUrl.trim() || state.draftImageFile || state.draftImageUrl
   );
+  if (composer) composer.classList.toggle("has-draft", hasDraft);
+  if (!headLeft) return;
   let badge = headLeft.querySelector(".composer-draft-badge");
   if (hasDraft && !badge) {
     badge = document.createElement("span");
@@ -2641,6 +2647,12 @@ function bindGlobalEventsOnce() {
   eventsBound = true;
 
   root.addEventListener("click", async (e) => {
+    if (e.target.id === "lightbox-img" && state.lightbox) {
+      state.lightbox.zoomed = !state.lightbox.zoomed;
+      document.getElementById("lightbox-img-wrap")?.classList.toggle("is-zoomed", Boolean(state.lightbox.zoomed));
+      return;
+    }
+
     const target = e.target.closest("button, [data-action]");
     if (!target) {
       if (e.target.id === "lightbox-backdrop") {
@@ -2924,6 +2936,14 @@ function bindGlobalEventsOnce() {
 
     if (target.id === "close-lightbox") {
       closeLightboxModal();
+      return;
+    }
+
+    if (target.id === "btn-lightbox-clerk-mode" && state.lightbox) {
+      state.lightbox.clerkMode = !state.lightbox.clerkMode;
+      state.lightbox.zoomed = false;
+      renderModalRoot();
+      requestAnimationFrame(() => document.getElementById("btn-lightbox-clerk-mode")?.focus());
       return;
     }
 

@@ -35,7 +35,7 @@ export function renderShoppingSummaryHtml() {
   if (privateCount > 0) {
     privacyHtml = state.privateRevealed
       ? `<span class="summary-private-note">含 <strong>${privateCount}</strong> 件 🔒 私密</span><button type="button" id="btn-toggle-private-reveal" class="privacy-reveal-btn is-revealed" title="立即隱藏私密項目">👁️ 隱藏私密</button>`
-      : `<button type="button" id="btn-toggle-private-reveal" class="privacy-reveal-btn" title="點擊暫時顯示僅自己可見項目">🙈 防窺隱藏中（顯示）</button>`;
+      : `<button type="button" id="btn-toggle-private-reveal" class="privacy-reveal-btn" title="統計金額目前不含這 ${privateCount} 件私密項目，點擊暫時顯示">🙈 防窺隱藏中・${privateCount} 件（顯示）</button>`;
   }
 
   return `
@@ -187,7 +187,7 @@ export function renderShoppingItemCard(item) {
         <div class="item-price-row">
           ${
             totalJpy !== null
-              ? `<p class="item-price num">${formatJpy(totalJpy)}${qty > 1 ? `<span class="item-price-unit">（單 ${formatJpy(unitJpy)}）</span>` : ""}<span class="item-price-twd num">約 ${formatTwd(totalJpy, jpyRate)}</span></p>`
+              ? `<div class="item-price-group"><p class="item-price num">${formatJpy(totalJpy)}</p><div class="item-price-sub num">${qty > 1 ? `<span class="item-price-unit">單 ${formatJpy(unitJpy)}</span>` : ""}<span class="item-price-twd">約 ${formatTwd(totalJpy, jpyRate)}</span></div></div>`
               : `<span class="item-price-empty">未填金額</span>`
           }
           <div class="qty-stepper" role="group" aria-label="調整數量">
@@ -303,7 +303,7 @@ export function renderShoppingTab() {
       ${renderOwnerBreakdownHtml()}
     </div>
 
-    <section class="surface composer ${state.composerMobileOpen ? "is-open" : ""}" id="shopping-composer" aria-label="快速新增商品">
+    <section class="surface composer ${state.composerMobileOpen ? "is-open" : ""} ${hasDraft ? "has-draft" : ""}" id="shopping-composer" aria-label="快速新增商品">
       <div class="composer-head">
         <div class="composer-head-left">
           <h2>隨手記一筆</h2>
@@ -347,6 +347,17 @@ export function renderShoppingTab() {
             <button type="submit" id="btn-save-draft" class="btn btn-primary" ${state.savingDraft ? "disabled" : ""}>
               ${state.savingDraft ? "儲存中..." : "＋ 加入清單"}
             </button>
+          </div>
+
+          <div class="composer-price-qty-row">
+            <div>
+              <label class="field-label" for="draft-price">日幣單價（¥）<span id="draft-twd-hint">${renderDraftTwdHintText()}</span></label>
+              <input id="draft-price" type="number" inputmode="numeric" min="0" step="1" class="input" placeholder="例如：1500（選填）" value="${escapeHtml(state.draftPriceJpy)}" />
+            </div>
+            <div>
+              <label class="field-label" for="draft-qty">數量</label>
+              <input id="draft-qty" type="number" inputmode="numeric" min="1" step="1" class="input" value="${escapeHtml(state.draftQty)}" />
+            </div>
           </div>
 
           <div id="composer-dup-warning">
@@ -401,16 +412,8 @@ export function renderShoppingTab() {
           </div>
 
           <details id="composer-extra" class="composer-extra" ${state.draftExtraOpen ? "open" : ""}>
-            <summary>更多細節（日幣價格、數量、備註、旅程）</summary>
+            <summary>更多細節（旅程標籤、備註）</summary>
             <div class="extra-grid">
-              <div>
-                <label class="field-label" for="draft-price">日幣單價（¥）<span id="draft-twd-hint">${renderDraftTwdHintText()}</span></label>
-                <input id="draft-price" type="number" min="0" step="1" class="input" placeholder="例如：1500" value="${escapeHtml(state.draftPriceJpy)}" />
-              </div>
-              <div>
-                <label class="field-label" for="draft-qty">數量</label>
-                <input id="draft-qty" type="number" min="1" step="1" class="input" value="${escapeHtml(state.draftQty)}" />
-              </div>
               <div>
                 <label class="field-label" for="draft-trip">旅程標籤</label>
                 <input id="draft-trip" type="text" class="input" value="${escapeHtml(state.draftTrip || state.settings.active_trip)}" />

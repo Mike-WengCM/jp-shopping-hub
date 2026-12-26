@@ -72,7 +72,7 @@ export function renderSettingsTab() {
           <div class="field-group">
             <label class="field-label" for="set-rate">日幣換算台幣匯率（JPY → TWD）</label>
             <div class="url-input-row">
-              <input id="set-rate" name="jpy_rate" type="number" step="0.001" min="0.01" class="input" value="${escapeHtml(state.settingsDraftRate)}" required />
+              <input id="set-rate" name="jpy_rate" type="number" inputmode="decimal" step="0.001" min="0.01" class="input" value="${escapeHtml(state.settingsDraftRate)}" required />
               <button type="button" id="btn-fetch-fx-rate" class="btn url-fetch-btn" ${state.fetchingFxRate ? "disabled" : ""}>
                 ${state.fetchingFxRate ? "查詢中..." : "即時匯率"}
               </button>
@@ -106,7 +106,7 @@ export function renderSettingsTab() {
             allowReset: true,
           })}
 
-          <button type="submit" id="btn-save-settings" class="btn btn-primary" ${state.savingSettings ? "disabled" : ""}>
+          <button type="submit" id="btn-save-settings" class="btn btn-primary settings-save-btn" ${state.savingSettings ? "disabled" : ""}>
             ${state.savingSettings ? "儲存中..." : "儲存設定"}
           </button>
         </form>
@@ -145,7 +145,7 @@ export function renderSettingsTab() {
         <p class="help-text">「＋清單歸屬」預設對象會儲存在這台裝置上，不會干擾其他旅伴的預設選項。</p>
         <label class="backup-option-check" for="set-privacy-auto-hide" style="margin-top:10px;">
           <input id="set-privacy-auto-hide" type="checkbox" ${state.privacyAutoHide ? "checked" : ""} />
-          <span>防窺模式：開啟或離開超過 2 分鐘回來時，自動隱藏「🔒 僅自己可見」項目</span>
+          <span>防窺模式：開啟或離開超過 2 分鐘回來時，自動隱藏「🔒 僅自己可見」項目（變更會即時自動儲存）</span>
         </label>
         <div class="backup-actions">
           <button type="button" class="btn btn-danger" data-action="logout">登出此帳號</button>

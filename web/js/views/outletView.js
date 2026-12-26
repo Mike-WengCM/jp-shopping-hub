@@ -92,8 +92,9 @@ export function renderOutletCard(prod, addedUrlSet) {
       </button>
       <div class="outlet-body">
         <div class="outlet-meta" title="${escapeHtml(prod.category)}">
-          <span>${escapeHtml(prod.brand)} · ${escapeHtml(itemType)}</span>
-          ${isOut ? ` · <span class="outlet-stock-out">缺貨</span>` : colorStockText ? ` · <span class="outlet-color-stock">${escapeHtml(colorStockText)}</span>` : ""}
+          <span class="outlet-meta-brand">${escapeHtml(prod.brand)}</span>
+          <span class="outlet-meta-type">${escapeHtml(itemType)}</span>
+          ${isOut ? `<span class="outlet-meta-stock outlet-stock-out">缺貨</span>` : colorStockText ? `<span class="outlet-meta-stock outlet-color-stock">${escapeHtml(colorStockText)}</span>` : ""}
         </div>
         <h3 class="outlet-name" title="${escapeHtml(prod.name)}">${escapeHtml(prod.name)}</h3>
         <div class="outlet-pricing num">
@@ -111,11 +112,11 @@ export function renderOutletCard(prod, addedUrlSet) {
           ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer" class="btn">看官網</a>` : ""}
           <button
             type="button"
-            class="btn ${isAdded ? "" : "btn-primary"}"
+            class="btn ${isAdded || isOut ? "" : "btn-primary"}"
             data-action="add-outlet"
             data-url-key="${escapeHtml(prod.url_key)}"
             ${state.addingOutletUrl === prod.url_key ? "disabled" : ""}
-          >${state.addingOutletUrl === prod.url_key ? "加入中..." : isAdded ? "＋再加 1 件" : "＋清單"}</button>
+          >${state.addingOutletUrl === prod.url_key ? "加入中..." : isAdded ? "＋再加 1 件" : isOut ? "＋候補" : "＋清單"}</button>
         </div>
       </div>
     </article>
@@ -209,7 +210,7 @@ export function renderOutletChangesResultsHtml() {
                 }
               </button>
               <div class="change-item-name">
-                ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)}</a>` : escapeHtml(c.name)}
+                ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)}<span class="ext-link-icon" aria-hidden="true">↗</span></a>` : escapeHtml(c.name)}
               </div>
             </div>
           </td>
@@ -270,7 +271,7 @@ export function renderOutletChangesResultsHtml() {
               <span class="change-card-time num">${escapeHtml(rawTime)}</span>
             </div>
             <div class="change-card-title">
-              ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)}</a>` : escapeHtml(c.name)}
+              ${extUrl ? `<a href="${escapeHtml(extUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.name)}<span class="ext-link-icon" aria-hidden="true">↗</span></a>` : escapeHtml(c.name)}
             </div>
             <div class="change-card-price-row num">
               <span class="change-card-price">${escapeHtml(formattedPriceDesc)}</span>
@@ -363,8 +364,8 @@ export function renderOutletTab() {
 
     <div class="outlet-subbar">
       <div class="nav-segmented" role="tablist" aria-label="Outlet 檢視模式">
-        <button type="button" class="nav-tab" id="outlet-products-tab-btn" data-outlet-mode="products" aria-selected="${state.outletMode === "products"}">商品牆 (${products.length})</button>
-        <button type="button" class="nav-tab" id="outlet-changes-tab-btn" data-outlet-mode="changes" aria-selected="${state.outletMode === "changes"}">價格異動 (${filteredChanges.length})</button>
+        <button type="button" role="tab" class="nav-tab" id="outlet-products-tab-btn" data-outlet-mode="products" aria-selected="${state.outletMode === "products"}" aria-controls="outlet-products-panel">商品牆 (${products.length})</button>
+        <button type="button" role="tab" class="nav-tab" id="outlet-changes-tab-btn" data-outlet-mode="changes" aria-selected="${state.outletMode === "changes"}" aria-controls="outlet-changes-panel">價格異動 (${filteredChanges.length})</button>
       </div>
       <div class="outlet-subbar-controls">
         <label class="toggle-pill outlet-private-toggle" for="outlet-add-private" title="開啟後從 Outlet 加入清單會設為僅自己可見">
@@ -388,6 +389,7 @@ export function renderOutletTab() {
     ${
       state.outletMode === "products"
         ? `
+          <div id="outlet-products-panel" role="tabpanel" aria-labelledby="outlet-products-tab-btn">
           <section class="surface filter-panel" id="outlet-toolbar" aria-label="搜尋與篩選 Outlet 商品">
             <div class="filter-search-wrap">
               <svg class="filter-search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -455,8 +457,10 @@ export function renderOutletTab() {
           <div id="outlet-results">
             ${renderOutletResultsHtml(products)}
           </div>
+          </div>
         `
         : `
+          <div id="outlet-changes-panel" role="tabpanel" aria-labelledby="outlet-changes-tab-btn">
           <section class="surface filter-panel" id="outlet-changes-toolbar" aria-label="篩選價格異動">
             <div class="filter-search-wrap">
               <svg class="filter-search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -529,6 +533,7 @@ export function renderOutletTab() {
 
           <div id="outlet-changes-results">
             ${renderOutletChangesResultsHtml()}
+          </div>
           </div>
         `
     }
