@@ -61,24 +61,81 @@ export function extractShareTextAndUrl(raw) {
   return { url: "", titleHint: "" };
 }
 
-// Preserve product-identifying params while stripping tracking params & Outlet color params (variant/frp).
-const PRODUCT_ID_QUERY_PARAMS = new Set([
-  "id",
-  "item_id",
-  "itemid",
-  "product_id",
-  "productid",
-  "goods",
-  "goods_id",
-  "goods_no",
-  "sku",
-  "model",
-  "asin",
-  "pid",
-  "p",
-  "no",
-  "code",
+// Strip tracking/session params and Outlet color/variant params (variant/frp) while keeping
+// unknown store product-identifier params (e.g. saleid, colorid, hinban, jancode, id, sku).
+const STRIP_QUERY_PARAM_PREFIXES = ["utm_", "pf_rd_", "pd_rd_", "hsa_", "pk_", "mtm_", "vero_", "oly_"];
+const STRIP_QUERY_PARAMS = new Set([
+  "variant",
+  "frp",
+  "fbclid",
+  "gclid",
+  "gclsrc",
+  "dclid",
+  "msclkid",
+  "yclid",
+  "wbraid",
+  "gbraid",
+  "twclid",
+  "ttclid",
+  "li_fat_id",
+  "fb_action_ids",
+  "fb_action_types",
+  "fb_source",
+  "fb_ref",
+  "mc_cid",
+  "mc_eid",
+  "igshid",
+  "igsh",
+  "srsltid",
+  "rb_clickid",
+  "gad_source",
+  "gad_campaignid",
+  "s_kwcid",
+  "_ga",
+  "_gl",
+  "_hsenc",
+  "_hsmi",
+  "mkt_tok",
+  "ref",
+  "ref_",
+  "referrer",
+  "openexternalbrowser",
+  "share_id",
+  "shareid",
+  "spm",
+  "scm",
+  "aff",
+  "affiliate",
+  "tag",
+  "linkcode",
+  "camp",
+  "creative",
+  "creativeasin",
+  "psc",
+  "th",
+  "smid",
+  "dib",
+  "dib_tag",
+  "qid",
+  "sr",
+  "keywords",
+  "crid",
+  "sprefix",
+  "trk",
+  "tracking_id",
+  "timestamp",
+  "ts",
+  "nonce",
+  "ncid",
+  "scid",
 ]);
+
+function shouldStripQueryParam(lowerKey) {
+  return (
+    STRIP_QUERY_PARAMS.has(lowerKey) ||
+    STRIP_QUERY_PARAM_PREFIXES.some((prefix) => lowerKey.startsWith(prefix))
+  );
+}
 
 export function canonicalizeProductUrl(raw) {
   const clean = safeExternalUrl(raw);
@@ -91,7 +148,7 @@ export function canonicalizeProductUrl(raw) {
     const kept = [];
     for (const [k, v] of u.searchParams.entries()) {
       const lowerKey = k.toLowerCase();
-      if (PRODUCT_ID_QUERY_PARAMS.has(lowerKey) && v.trim()) {
+      if (!shouldStripQueryParam(lowerKey) && v.trim()) {
         kept.push([lowerKey, v.trim()]);
       }
     }

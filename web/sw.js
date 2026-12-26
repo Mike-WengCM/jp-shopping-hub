@@ -1,4 +1,4 @@
-const CACHE_NAME = "jp-shop-shell-v17";
+const CACHE_NAME = "jp-shop-shell-v18";
 const SHARE_CACHE_NAME = "jp-shop-share-tmp";
 const IMAGE_CACHE_NAME = "jp-shop-images-v1";
 const MAX_CACHED_IMAGES = 200;

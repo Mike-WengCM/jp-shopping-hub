@@ -211,10 +211,10 @@ python -m unittest discover -s tests -v
     - **相容性與雜訊清理**：HTML 讀取上限提升至 `1.5 MB`、改為分段與總計 `10s` timeout、重導向期間保留同主機 Cookie；先移除註解／`<template>`／`<script>`／`<style>` 再掃描 Meta；單趟 `decodeHtmlEntities` 防止雙重解碼；新增 `__NEXT_DATA__` 後備、`og:title` 尾端站名清理、細分錯誤碼（403/429/404/503、非 HTML、逾時、無資料）與 `image_insecure`（`http://` 封面圖）標記；兩支 Edge Function 同步補齊 `isBlockedHostname` 對 `localhost.` 尾點與 `100.64.0.0/10`、`198.18.0.0/15` 等保留網段的封鎖，並於 `analyze-product-image` 錯誤回應補上 `http_status`。
   - **前端防競態、短網址展開與剪貼簿／貼圖強化**：
     - `autoFilledMeta`／`editAutoFilledMeta` 改採來源追蹤（`url`／`share`／`ai`），避免同時分享網址與圖片或先後操作時互相覆蓋（允許 `url` 升級 `share` 標題提示，不互蓋 `ai` 與手動內容）；`handleEditFetchMeta` 與 `handleAnalyzeEditImage` 補齊請求序號與商品 ID 檢查，防止切換編輯商品時舊回應串資料。
-    - 採用 `fetch-url-meta` 回傳的 `resolved_url` 展開短網址（如 `amzn.asia`、`a.r10.to`，含 HTTP 阻擋／無資料時仍展開，並排除登入頁重導向）；`canonicalizeProductUrl` 統一 `http/https`、`www.` 與商品識別 query 參數排序（保留 `id`／`item_id`／`sku` 等，持續去除追蹤參數與 Outlet `variant`／`frp`）。
+    - 採用 `fetch-url-meta` 回傳的 `resolved_url` 展開短網址（如 `amzn.asia`、`a.r10.to`，含 HTTP 阻擋／無資料時仍展開，並排除登入頁重導向）；`canonicalizeProductUrl` 統一 `http/https`、`www.`，改以**黑名單**去除追蹤參數與 Outlet `variant`／`frp`（預設保留各站商品識別參數如 `saleid`、`colorid`、`id`、`sku`、`hinban` 等，避免不同商品共用 `/product` 路徑時誤判重複）。
     - 在「商品名稱」欄誤貼分享文字／網址時自動搬移網址至網址欄並觸發抓取；細分 Edge Function 錯誤提示（401／404／5xx／網站阻擋）；剪貼簿 `extractImgSrcFromHtml` 補上 HTML `&amp;` 解碼，`isLikelyImageUrl` 支援 `format=`／`fm=` 與常見無副檔名圖床 CDN；長型手機截圖送 AI 辨識改用 `compressImageForAnalysis`（長寬比 ≥ 1.6 時長邊上限提高至 `2048px`）保留小字清晰度，並於壓縮完成送出前二次檢查私密勾選狀態（勾選私密時中止自動背景辨識）。
   - **離線簽章圖片快取與資料同步防護**：
-    - `supabaseClient.js` 將簽章圖片網址快取持久化至 `localStorage`（離線時允許沿用過期網址作為快取鍵），`web/sw.js`（升級至 `jp-shop-shell-v17`）新增 `jp-shop-images-v1` 快取並以去除 `?token=` 的正規化路徑存取（上限 200 張），斷網重開 PWA 也能顯示已上傳商品照片，登出與刪除商品時同步清除。
+    - `supabaseClient.js` 將簽章圖片網址快取持久化至 `localStorage`（離線時允許沿用過期網址作為快取鍵），`web/sw.js`（升級至 `jp-shop-shell-v18`）新增 `jp-shop-images-v1` 快取並以去除 `?token=` 的正規化路徑存取（上限 200 張），斷網重開 PWA 也能顯示已上傳商品照片，登出與刪除商品時同步清除。
     - `loadAllData` 補齊序號防重入與進行中樂觀更新合併保護（避免蓋掉切換已買／加減數量），購物清單分頁按重整時不再每次強制重抓整份 Outlet 商品牆（超過 5 分鐘或空陣列才重抓），`jp_outlet_price_changes` 查詢上限調升至 `300` 筆，Realtime 刪除目前放大預覽商品時自動關閉燈箱提醒。
   - **驗證**：以 Playwright Chromium 完成 ES 模組載入、`sw.js` 語法、`fetch-url-meta` 解析邏輯單元測試、`compressImageForAnalysis` 長截圖壓縮尺寸（`1290×2796` → `945×2048`）及 4 項前端互動流程測試（名稱欄抽網址與短網址展開、HTTP 503 錯誤與短網址展開、AI 與網址防覆蓋、編輯視窗防串資料），全數通過。
 
