@@ -2,6 +2,7 @@ import { classifyOutletType, OUTLET_TYPES } from "../constants.js";
 import {
   countActiveOutletChangesSecondaryFilters,
   countActiveOutletSecondaryFilters,
+  getActiveOutletPromoAnnouncements,
   getAddedOutletUrlSet,
   getFilteredOutletChanges,
   getFilteredOutletProducts,
@@ -16,8 +17,10 @@ import {
   escapeHtml,
   formatJpy,
   formatTaipeiDateTime,
+  formatTaipeiShortDate,
   formatTaipeiShortDateTime,
   formatTwd,
+  optimizeOutletImageUrl,
   safeExternalUrl,
 } from "../utils.js";
 
@@ -57,9 +60,41 @@ function isSlgOutletItem(prod, itemType = classifyOutletType(prod)) {
   );
 }
 
+export function renderOutletPromoBannerHtml() {
+  const promos = getActiveOutletPromoAnnouncements();
+  if (!promos.length) return "";
+
+  return `
+    <section class="surface outlet-promo-banner" aria-label="官網目前額外折扣活動">
+      <div class="outlet-promo-banner-head">
+        <span class="outlet-promo-banner-title">官網額外活動</span>
+        <span class="outlet-promo-banner-hint">試算價不覆寫原特價，不影響降價比對</span>
+      </div>
+      <div class="outlet-promo-banner-list">
+        ${promos
+          .map((p) => {
+            const endLabel = p.endsAt ? formatTaipeiShortDate(p.endsAt) : "";
+            return `
+              <div class="outlet-promo-banner-item">
+                <span class="outlet-promo-brand-pill">${escapeHtml(p.shortBrand)}</span>
+                <div class="outlet-promo-banner-body">
+                  <span class="outlet-promo-banner-text">${escapeHtml(p.title)}</span>
+                  ${endLabel ? `<span class="outlet-promo-banner-end num">至 ${escapeHtml(endLabel)}</span>` : ""}
+                  ${p.url ? `<a href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" class="outlet-promo-banner-link">看活動<span class="ext-link-icon" aria-hidden="true">↗</span></a>` : ""}
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    </section>
+  `;
+}
+
 export function renderOutletCard(prod, addedUrlSet) {
   const jpyRate = state.settings.jpy_rate;
   const imgUrl = safeExternalUrl(prod.image_url);
+  const thumbUrl = imgUrl ? optimizeOutletImageUrl(imgUrl, { width: 480 }) : "";
   const extUrl = safeExternalUrl(prod.url);
   const isOut = prod.stock_status !== "有庫存";
   const isAdded = addedUrlSet.has(canonicalizeProductUrl(prod.url));
@@ -78,14 +113,17 @@ export function renderOutletCard(prod, addedUrlSet) {
   const colorStockText = hasColorCounts
     ? `${prod.available_colors}/${prod.total_colors} 色有貨`
     : "";
-  const promoNote = String(prod.promo_note || "").trim();
+  const promoParts = String(prod.promo_note || "")
+    .split(/\s*｜\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   return `
     <article class="outlet-card">
       <button type="button" class="outlet-img-btn ${isSlg ? "is-slg" : ""}" data-action="outlet-lightbox" data-url-key="${escapeHtml(prod.url_key)}" aria-label="放大查看 ${escapeHtml(prod.name)}">
         ${
-          imgUrl
-            ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(prod.name)}" loading="lazy" referrerpolicy="no-referrer" />`
+          thumbUrl
+            ? `<img src="${escapeHtml(thumbUrl)}" data-fallback-src="${escapeHtml(imgUrl)}" alt="${escapeHtml(prod.name)}" loading="lazy" referrerpolicy="no-referrer" />`
             : `<span class="thumb-placeholder">暫無圖片</span>`
         }
         ${isAdded ? `<span class="outlet-corner-badge">✓ 已在清單</span>` : ""}
@@ -101,7 +139,19 @@ export function renderOutletCard(prod, addedUrlSet) {
           <span class="outlet-sale">${escapeHtml(prod.sale_price_str || formatJpy(prod.sale_price) || "價格洽官網")}</span>
           ${prod.original_price_str ? `<span class="outlet-orig">${escapeHtml(prod.original_price_str)}</span>` : ""}
         </div>
-        ${promoNote ? `<div class="outlet-promo-badge">${escapeHtml(promoNote)}</div>` : ""}
+        ${
+          promoParts.length
+            ? `<div class="outlet-promo-list">${promoParts
+                .map((part) => {
+                  const m = /^(.*?)\s+(約¥[\d,]+)$/.exec(part);
+                  if (m) {
+                    return `<div class="outlet-promo-badge num"><span class="promo-label">${escapeHtml(m[1])}</span><span class="promo-est">${escapeHtml(m[2])}</span></div>`;
+                  }
+                  return `<div class="outlet-promo-badge num">${escapeHtml(part)}</div>`;
+                })
+                .join("")}</div>`
+            : ""
+        }
         ${
           typeof prod.sale_price === "number"
             ? `<div class="outlet-meta num">約 ${formatTwd(prod.sale_price, jpyRate)}</div>`
@@ -172,7 +222,8 @@ export function renderOutletChangesResultsHtml() {
       const extUrl = safeExternalUrl(c.url);
       const current = getOutletChangeCurrentStatus(c);
       const matchedProd = current.matchedProd;
-      const thumbUrl = safeExternalUrl(c.image_url || matchedProd?.image_url);
+      const origThumbUrl = safeExternalUrl(matchedProd?.image_url || c.image_url);
+      const thumbUrl = origThumbUrl ? optimizeOutletImageUrl(origThumbUrl, { width: 160 }) : "";
       const isSlg = isSlgOutletItem(matchedProd || c);
       const isAdded = addedUrlSet.has(canonicalizeProductUrl(c.url));
       const busyKey = `change:${c.id}`;
@@ -205,7 +256,7 @@ export function renderOutletChangesResultsHtml() {
               <button type="button" class="change-thumb-btn ${isSlg ? "is-slg" : ""}" data-action="change-lightbox" data-change-id="${escapeHtml(c.id)}" aria-label="放大查看 ${escapeHtml(c.name)}">
                 ${
                   thumbUrl
-                    ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(c.name)}" loading="lazy" referrerpolicy="no-referrer" />`
+                    ? `<img src="${escapeHtml(thumbUrl)}" data-fallback-src="${escapeHtml(origThumbUrl)}" alt="${escapeHtml(c.name)}" loading="lazy" referrerpolicy="no-referrer" />`
                     : `<span class="thumb-placeholder">無圖</span>`
                 }
               </button>
@@ -237,7 +288,8 @@ export function renderOutletChangesResultsHtml() {
       const extUrl = safeExternalUrl(c.url);
       const current = getOutletChangeCurrentStatus(c);
       const matchedProd = current.matchedProd;
-      const thumbUrl = safeExternalUrl(c.image_url || matchedProd?.image_url);
+      const origThumbUrl = safeExternalUrl(matchedProd?.image_url || c.image_url);
+      const thumbUrl = origThumbUrl ? optimizeOutletImageUrl(origThumbUrl, { width: 160 }) : "";
       const isSlg = isSlgOutletItem(matchedProd || c);
       const isAdded = addedUrlSet.has(canonicalizeProductUrl(c.url));
       const busyKey = `change:${c.id}`;
@@ -259,7 +311,7 @@ export function renderOutletChangesResultsHtml() {
           <button type="button" class="change-thumb-btn ${isSlg ? "is-slg" : ""}" data-action="change-lightbox" data-change-id="${escapeHtml(c.id)}" aria-label="放大查看 ${escapeHtml(c.name)}">
             ${
               thumbUrl
-                ? `<img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(c.name)}" loading="lazy" referrerpolicy="no-referrer" />`
+                ? `<img src="${escapeHtml(thumbUrl)}" data-fallback-src="${escapeHtml(origThumbUrl)}" alt="${escapeHtml(c.name)}" loading="lazy" referrerpolicy="no-referrer" />`
                 : `<span class="thumb-placeholder">無圖</span>`
             }
           </button>
@@ -361,6 +413,8 @@ export function renderOutletTab() {
         ${syncHtml}
       </div>
     </div>
+
+    <div id="outlet-promo-banner-slot">${renderOutletPromoBannerHtml()}</div>
 
     <div class="outlet-subbar">
       <div class="nav-segmented" role="tablist" aria-label="Outlet 檢視模式">

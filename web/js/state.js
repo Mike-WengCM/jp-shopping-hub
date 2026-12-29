@@ -152,6 +152,7 @@ export const state = {
   outletMode: "products", // products | changes
   outletProducts: [],
   outletChanges: [],
+  outletPromos: { mk: null, coach: null },
   outletBrand: "all",
   outletType: "all",
   outletOnlyInStock: true,
@@ -329,6 +330,7 @@ export function resetSessionState() {
   state.items = [];
   state.outletProducts = [];
   state.outletChanges = [];
+  state.outletPromos = { mk: null, coach: null };
   state.inFlightItemIds = new Set();
   state.usingOfflineCache = false;
   state.loadAllSeq += 1;
@@ -544,6 +546,7 @@ export function saveOfflineCache(userId) {
       savedAt,
       outletProducts: state.outletProducts,
       outletChanges: state.outletChanges,
+      outletPromos: state.outletPromos,
     };
     localStorage.setItem(`${OFFLINE_OUTLET_PREFIX}${userId}`, JSON.stringify(outletPayload));
   } catch {
@@ -583,6 +586,10 @@ export function loadOfflineCache(userId) {
       items: Array.isArray(itemsData?.items) ? itemsData.items : [],
       outletProducts: Array.isArray(outletData?.outletProducts) ? outletData.outletProducts : [],
       outletChanges: Array.isArray(outletData?.outletChanges) ? outletData.outletChanges : [],
+      outletPromos:
+        outletData?.outletPromos && typeof outletData.outletPromos === "object"
+          ? { mk: outletData.outletPromos.mk || null, coach: outletData.outletPromos.coach || null }
+          : { mk: null, coach: null },
     };
   }
 
@@ -780,4 +787,51 @@ export function getOutletLastSyncSummary() {
   if (!entries.length) return "尚未同步";
   if (entries.length === 1) return entries[0].fullTs;
   return entries.map((e) => `${e.shortBrand} ${e.fullTs}`).join(" · ");
+}
+
+export function applyLoadedOutletPromosRow(key, rawValue) {
+  const brandKey =
+    key === "outlet_promos_mk" ? "mk" : key === "outlet_promos_coach" ? "coach" : "";
+  if (!brandKey) return false;
+  const nextVal = rawValue && typeof rawValue === "object" ? rawValue : null;
+  const prevJson = JSON.stringify(state.outletPromos[brandKey] || null);
+  const nextJson = JSON.stringify(nextVal);
+  state.outletPromos = { ...state.outletPromos, [brandKey]: nextVal };
+  return prevJson !== nextJson;
+}
+
+export function getActiveOutletPromoAnnouncements() {
+  const nowMs = Date.now();
+  const out = [];
+  for (const brandKey of ["mk", "coach"]) {
+    const doc = state.outletPromos?.[brandKey];
+    if (!doc || !Array.isArray(doc.announcements)) continue;
+    const brand = String(doc.brand || (brandKey === "mk" ? "Michael Kors" : "Coach"));
+    const shortBrand = brandKey === "mk" ? "MK" : "Coach";
+    const updatedAt = String(doc.updated_at || "").trim();
+    for (const entry of doc.announcements) {
+      if (!entry || typeof entry !== "object") continue;
+      const title = String(entry.title || entry.raw_text || "").trim();
+      if (!title) continue;
+      const endsAt = String(entry.ends_at || "").trim();
+      if (endsAt) {
+        const endMs = Date.parse(endsAt);
+        if (Number.isFinite(endMs) && nowMs > endMs) continue;
+      }
+      out.push({
+        brandKey,
+        brand,
+        shortBrand,
+        title,
+        rawText: String(entry.raw_text || "").trim(),
+        scope: String(entry.scope || "").trim(),
+        appOnly: Boolean(entry.app_only),
+        code: String(entry.code || "").trim(),
+        endsAt,
+        url: safeExternalUrl(entry.url),
+        updatedAt,
+      });
+    }
+  }
+  return out;
 }

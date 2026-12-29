@@ -98,6 +98,7 @@ values (
     '{"jpy_rate": 0.215, "active_trip": "2026 日本行", "owners": ["我", "旅伴"], "categories": ["藥妝", "唐吉訶德", "零食超商", "電器", "伴手禮", "Outlet/服飾", "其他"]}'::jsonb
 )
 on conflict (key) do nothing;
+-- 爬蟲亦會使用 service_role 寫入 key = 'outlet_promos_mk' 與 'outlet_promos_coach' 儲存各品牌額外折扣公告，無須額外建表。
 
 -- 自動更新 updated_at 觸發函式
 create or replace function public.jp_set_updated_at()

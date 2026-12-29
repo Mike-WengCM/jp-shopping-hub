@@ -9,6 +9,7 @@ import {
   readImageFromClipboard,
 } from "./imageUtils.js";
 import {
+  applyLoadedOutletPromosRow,
   applyLoadedSettings,
   applyTheme,
   canEditItemPrivacy,
@@ -65,6 +66,7 @@ import {
 import { renderEditMediaRowHtml, renderModals } from "./views/modalsView.js";
 import {
   renderOutletChangesResultsHtml,
+  renderOutletPromoBannerHtml,
   renderOutletResultsHtml,
   renderOutletTab,
 } from "./views/outletView.js";
@@ -134,7 +136,10 @@ async function loadAllData({ silent = false, includeOutlet = true } = {}) {
       Date.now() - state.lastOutletSyncAt > 5 * 60_000;
 
     const tasks = [
-      supabase.from("jp_app_settings").select("value").eq("key", "app_config").maybeSingle(),
+      supabase
+        .from("jp_app_settings")
+        .select("key,value")
+        .in("key", ["app_config", "outlet_promos_mk", "outlet_promos_coach"]),
       fetchAllPaged(() =>
         supabase
           .from("jp_shopping_items")
@@ -170,7 +175,15 @@ async function loadAllData({ silent = false, includeOutlet = true } = {}) {
       throw itemsRes.error;
     }
 
-    if (settingsRes.data?.value && typeof settingsRes.data.value === "object") {
+    if (!settingsRes.error && Array.isArray(settingsRes.data)) {
+      const appCfgRow = settingsRes.data.find((r) => r.key === "app_config");
+      applyLoadedSettings(appCfgRow?.value && typeof appCfgRow.value === "object" ? appCfgRow.value : null);
+      for (const row of settingsRes.data) {
+        if (row.key === "outlet_promos_mk" || row.key === "outlet_promos_coach") {
+          applyLoadedOutletPromosRow(row.key, row.value);
+        }
+      }
+    } else if (settingsRes.data?.value && typeof settingsRes.data.value === "object") {
       applyLoadedSettings(settingsRes.data.value);
     } else {
       applyLoadedSettings(null);
@@ -211,6 +224,12 @@ async function loadAllData({ silent = false, includeOutlet = true } = {}) {
       state.items = mergeFetchedItemsWithInFlight(Array.isArray(cached.items) ? cached.items : []);
       state.outletProducts = Array.isArray(cached.outletProducts) ? cached.outletProducts : [];
       state.outletChanges = Array.isArray(cached.outletChanges) ? cached.outletChanges : [];
+      if (cached.outletPromos && typeof cached.outletPromos === "object") {
+        state.outletPromos = {
+          mk: cached.outletPromos.mk || null,
+          coach: cached.outletPromos.coach || null,
+        };
+      }
       state.usingOfflineCache = true;
       if (!silent) showToast("目前無法連線，已載入離線快取資料（唯讀）", true);
     } else if (!silent) {
@@ -223,7 +242,7 @@ async function refreshOutletSilently() {
   const supabase = getSupabase();
   if (!supabase || !state.session || state.isOffline) return;
   try {
-    const [outletRes, changesRes] = await Promise.all([
+    const [outletRes, changesRes, promosRes] = await Promise.all([
       fetchAllPaged(() =>
         supabase
           .from("jp_outlet_products")
@@ -238,6 +257,10 @@ async function refreshOutletSilently() {
         .select("*")
         .order("recorded_at", { ascending: false })
         .limit(300),
+      supabase
+        .from("jp_app_settings")
+        .select("key,value")
+        .in("key", ["outlet_promos_mk", "outlet_promos_coach"]),
     ]);
     if (!outletRes.error) {
       state.outletProducts = outletRes.data || [];
@@ -245,6 +268,18 @@ async function refreshOutletSilently() {
     }
     if (!changesRes.error) {
       state.outletChanges = changesRes.data || [];
+    }
+    if (!promosRes.error && Array.isArray(promosRes.data)) {
+      const seenKeys = new Set();
+      for (const row of promosRes.data) {
+        if (row.key === "outlet_promos_mk" || row.key === "outlet_promos_coach") {
+          seenKeys.add(row.key);
+          applyLoadedOutletPromosRow(row.key, row.value);
+        }
+      }
+      for (const k of ["outlet_promos_mk", "outlet_promos_coach"]) {
+        if (!seenKeys.has(k)) applyLoadedOutletPromosRow(k, null);
+      }
     }
     saveOfflineCache(state.session.user.id);
     if (state.activeTab === "outlet") {
@@ -359,6 +394,16 @@ async function applyRealtimeItemChange(payload) {
 
 function applyRealtimeSettingsChange(payload) {
   const row = payload?.new;
+  if (row?.key === "outlet_promos_mk" || row?.key === "outlet_promos_coach") {
+    const changed = applyLoadedOutletPromosRow(row.key, row.value);
+    state.lastSyncAt = Date.now();
+    saveOfflineCache(state.session?.user?.id);
+    if (changed && state.activeTab === "outlet") {
+      const slot = document.getElementById("outlet-promo-banner-slot");
+      if (slot) slot.innerHTML = renderOutletPromoBannerHtml();
+    }
+    return;
+  }
   if (row?.key !== "app_config" || !row?.value || typeof row.value !== "object") {
     scheduleRealtimeRefresh();
     return;
@@ -2992,6 +3037,23 @@ function bindGlobalEventsOnce() {
     }
 
     const action = target.dataset.action;
+    if (action === "retry-img") {
+      e.preventDefault();
+      e.stopPropagation();
+      const src = safeExternalUrl(target.dataset.imgSrc);
+      if (!src) return;
+      const fallback = safeExternalUrl(target.dataset.fallbackSrc || src);
+      const nextImg = document.createElement("img");
+      if (target.dataset.imgId) nextImg.id = target.dataset.imgId;
+      nextImg.src = src;
+      nextImg.alt = target.dataset.imgAlt || "";
+      nextImg.loading = "eager";
+      nextImg.referrerPolicy = "no-referrer";
+      if (fallback) nextImg.dataset.fallbackSrc = fallback;
+      nextImg.dataset.retryCount = "1";
+      target.replaceWith(nextImg);
+      return;
+    }
     if (action === "toggle-bought" || action === "lightbox-toggle-bought") {
       handleToggleBought(target.dataset.id);
       return;
@@ -3039,7 +3101,7 @@ function bindGlobalEventsOnce() {
           : ch.new_price_str || formatJpy(ch.new_price) || "";
       state.lastFocusBeforeModal = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       state.lightbox = {
-        src: safeExternalUrl(ch.image_url || matched?.image_url),
+        src: safeExternalUrl(matched?.image_url || ch.image_url),
         title: `${ch.brand}｜${ch.name}`,
         note: [priceText, current.label].filter(Boolean).join(" · "),
         url: ch.url || matched?.url,
@@ -3439,9 +3501,47 @@ function bindGlobalEventsOnce() {
       const img = e.target;
       if (!(img instanceof HTMLImageElement)) return;
       if (!img.closest(".item-thumb-btn, .outlet-img-btn, .change-thumb-btn, .preview-thumb-wrap, .lightbox-card")) return;
+
+      const origSrc = safeExternalUrl(img.dataset.fallbackSrc || img.currentSrc || img.src);
+      const currentSrc = safeExternalUrl(img.currentSrc || img.src);
+      const isChangeThumb = Boolean(img.closest(".change-thumb-btn"));
+
+      // Auto-retry once (falling back to unresized original URL if CDN width param failed, or brief delay for flaky mobile networks).
+      if (img.dataset.retryCount !== "1" && origSrc) {
+        img.dataset.retryCount = "1";
+        let retrySrc = origSrc;
+        if (origSrc === currentSrc) {
+          try {
+            const u = new URL(currentSrc);
+            u.searchParams.set("_r", "1");
+            retrySrc = u.toString();
+          } catch {
+            retrySrc = currentSrc;
+          }
+        }
+        setTimeout(() => {
+          if (!img.isConnected) return;
+          img.src = retrySrc;
+        }, 800);
+        return;
+      }
+
       const placeholder = document.createElement("span");
-      placeholder.className = "thumb-placeholder";
-      placeholder.textContent = img.closest(".change-thumb-btn") ? "無圖" : "圖片無法載入";
+      if (isChangeThumb) {
+        placeholder.className = "thumb-placeholder";
+        placeholder.textContent = "無圖";
+      } else if (origSrc) {
+        placeholder.className = "thumb-placeholder is-retryable";
+        placeholder.textContent = "圖片無法載入\n點擊重試";
+        placeholder.dataset.action = "retry-img";
+        placeholder.dataset.imgSrc = origSrc;
+        placeholder.dataset.fallbackSrc = origSrc;
+        placeholder.dataset.imgAlt = img.alt || "";
+        if (img.id) placeholder.dataset.imgId = img.id;
+      } else {
+        placeholder.className = "thumb-placeholder";
+        placeholder.textContent = "圖片無法載入";
+      }
       img.replaceWith(placeholder);
     },
     true

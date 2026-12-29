@@ -1,8 +1,20 @@
+from datetime import datetime, timezone
+import json
 import unittest
 from unittest.mock import MagicMock, patch
 
 from config import WatchItem
-from mk_api import _get_json, _js_price, _product_handle, _product_to_item, fetch_collection, fetch_watched_products
+from mk_api import (
+    _get_json,
+    _js_price,
+    _product_handle,
+    _product_to_item,
+    apply_mk_promos,
+    fetch_collection,
+    fetch_watched_products,
+    parse_mk_announcement_bar,
+    parse_mk_ruffruff_campaigns,
+)
 
 
 class MkApiTests(unittest.TestCase):
@@ -91,6 +103,143 @@ class MkApiTests(unittest.TestCase):
         self.assertIsNone(res)
         self.assertEqual(session.get.call_count, 2)
         mock_sleep.assert_called_once_with(60)
+
+    def test_parse_and_apply_mk_ruffruff_promos_and_announcements(self):
+        campaigns_json = [
+            {
+                "id": "expired-1",
+                "name": "アプリ限定20%OFF",
+                "startsAt": "2026-12-22T09:00:00Z",
+                "endsAt": "2026-12-28T03:30:00Z",
+                "discountInfo": {"method": "code", "code": "APP20"},
+                "conditions": [],
+                "bonus": {
+                    "discounts": [
+                        {
+                            "type": "product",
+                            "items": {"filterBy": "collection", "collections": [{"id": "497383669988"}]},
+                            "value": {"type": "percentage", "percentage": "20"},
+                        }
+                    ]
+                },
+                "display": {"productMessage": {"text": {"ja": "<p>expired</p>"}}},
+            },
+            {
+                "id": "active-app-buy2",
+                "name": "アプリ限定BUY2GET20%OFF",
+                "startsAt": "2026-12-28T00:00:00Z",
+                "endsAt": "",
+                "discountInfo": {"method": "code", "code": "APP20WIN"},
+                "conditions": [{"type": "cartItemQuantity", "operator": "greaterThanOrEqual", "quantity": 2}],
+                "bonus": {
+                    "discounts": [
+                        {
+                            "type": "product",
+                            "items": {"filterBy": "collection", "collections": [{"id": "497383669988"}]},
+                            "value": {"type": "percentage", "percentage": "20"},
+                        }
+                    ]
+                },
+                "display": {
+                    "endsAt": "2027-01-07T15:00:00Z",
+                    "productMessage": {
+                        "text": {
+                            "ja": '<p>✨アプリ限定２点以上購入で20％OFF✨<br>クーポン適用価格 {{productDiscountedPrice}} (税込)</p><p><a href="https://yappli.plus/mkoutlet_ol-promo">DL</a></p>'
+                        }
+                    },
+                },
+            },
+            {
+                "id": "active-online-15",
+                "name": "ONLINE 15%OFF",
+                "startsAt": "2026-12-28T01:00:00Z",
+                "endsAt": "",
+                "discountInfo": {"method": "automatic", "title": "ONLINE 15%OFF"},
+                "conditions": [],
+                "bonus": {
+                    "discounts": [
+                        {
+                            "type": "product",
+                            "items": {"filterBy": "collection", "collections": [{"id": "497383669988"}]},
+                            "value": {"type": "percentage", "percentage": "15"},
+                        }
+                    ]
+                },
+                "display": {
+                    # Stale display.endsAt must be ignored when campaign endsAt is blank.
+                    "endsAt": "2026-12-03T00:00:00Z",
+                    "productMessage": {"text": {"ja": "<p>今ならオンライン限定品が15%OFF（自動適用）</p>"}},
+                },
+            },
+        ]
+        html = (
+            '<html><body>'
+            '<div class="announcement-bar__message"><a href="/blogs/news/20261225">【お知らせ】年末年始の発送および休業</a></div>'
+            '<div class="announcement-bar__message"><a href="/collections/online-womens">再値下げ！＜オンライン限定品＞今ならカートでさらに15%OFF ▸</a></div>'
+            '<div class="announcement-bar__message"><a href="/collections/sale">＜最大75%OFF＞WINTER SALE開催中 ▸</a></div>'
+            f'<script id="ruffruff-order-bonus-discount-campaigns" type="application/json">{json.dumps(campaigns_json, ensure_ascii=False)}</script>'
+            '</body></html>'
+        )
+        now = datetime(2026, 12, 29, 13, 0, tzinfo=timezone.utc)
+        campaigns = parse_mk_ruffruff_campaigns(html, now_utc=now)
+        self.assertEqual(len(campaigns), 2)
+        by_id = {c["id"]: c for c in campaigns}
+        self.assertEqual(by_id["active-online-15"]["ends_at"], "")
+        self.assertEqual(by_id["active-app-buy2"]["ends_at"], "2027-01-07T15:00:00Z")
+        self.assertEqual(by_id["active-app-buy2"]["min_qty"], 2)
+        self.assertTrue(by_id["active-app-buy2"]["app_only"])
+
+        bar = parse_mk_announcement_bar(html)
+        self.assertEqual(len(bar), 3)
+
+        online_bag = _product_to_item(
+            {
+                "id": 111,
+                "title": "EDISON",
+                "handle": "33s5medm2l1",
+                "variants": [{"id": 1, "price": "29040", "compare_at_price": "69300", "available": True}],
+            },
+            "Michael Kors",
+            "Online Men's Bags",
+            "2026-12-29 21:00:00",
+        )
+        store_bag = _product_to_item(
+            {
+                "id": 222,
+                "title": "REGULAR",
+                "handle": "reg-bag",
+                "variants": [{"id": 2, "price": "20000", "compare_at_price": "50000", "available": True}],
+            },
+            "Michael Kors",
+            "Men's Bags",
+            "2026-12-29 21:00:00",
+        )
+        collections = [{"id": 497383669988, "handle": "online", "title": "すべて - オンラインセール"}]
+        product_handles = {
+            "https://www.michaelkorsoutlet.jp/products/33s5medm2l1": {"mens-bags", "online-mens-bags"},
+            "https://www.michaelkorsoutlet.jp/products/reg-bag": {"mens-bags"},
+        }
+        product_ids = {
+            "https://www.michaelkorsoutlet.jp/products/33s5medm2l1": "111",
+            "https://www.michaelkorsoutlet.jp/products/reg-bag": "222",
+        }
+
+        announcements = apply_mk_promos(
+            [online_bag, store_bag],
+            campaigns,
+            bar,
+            collections,
+            product_handles,
+            product_ids,
+        )
+        # Base sale_price must NOT be mutated.
+        self.assertEqual(online_bag.sale_price, 29040)
+        self.assertEqual(online_bag.promo_note, "購物車再15%OFF 約¥24,684 ｜ App滿2件20%OFF 約¥23,232")
+        self.assertEqual(store_bag.promo_note, "")
+        # Announcement bar 15% is deduped with active-online-15, and operational/general sale notices excluded.
+        self.assertEqual(len(announcements), 2)
+        self.assertIn("購物車再 15% OFF", announcements[0]["title"])
+        self.assertIn("APP20WIN", announcements[1]["title"])
 
 
 if __name__ == "__main__":

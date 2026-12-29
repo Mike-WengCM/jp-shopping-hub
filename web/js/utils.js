@@ -206,6 +206,30 @@ export function formatTaipeiShortDateTime(rawTs) {
   return `${p.month}/${p.day} ${p.hour}:${p.minute}`;
 }
 
+export function formatTaipeiShortDate(rawTs) {
+  const p = getTaipeiDateParts(rawTs);
+  if (!p) return "";
+  return `${Number(p.month)}/${Number(p.day)}`;
+}
+
+export function optimizeOutletImageUrl(rawUrl, { width = 480 } = {}) {
+  const clean = safeExternalUrl(rawUrl);
+  if (!clean) return "";
+  try {
+    const u = new URL(clean);
+    const isShopifyCdn =
+      u.hostname.toLowerCase() === "cdn.shopify.com" ||
+      u.pathname.includes("/cdn/shop/");
+    if (isShopifyCdn && width > 0 && !u.searchParams.has("width")) {
+      u.searchParams.set("width", String(Math.round(width)));
+      return u.toString();
+    }
+    return clean;
+  } catch {
+    return clean;
+  }
+}
+
 export function showToast(message, isError = false) {
   const container = document.getElementById("toast-container");
   if (!container) return;

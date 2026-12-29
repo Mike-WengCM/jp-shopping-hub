@@ -302,6 +302,29 @@ class SupabaseUploaderTests(unittest.TestCase):
         assert latest is not None
         self.assertEqual(latest.hour, 12)
 
+    def test_sync_promo_announcements_and_load_existing_promo_notes(self):
+        session = MagicMock()
+        post_resp = MagicMock()
+        session.post.return_value = post_resp
+        get_resp = MagicMock()
+        get_resp.json.return_value = [
+            {"url_key": "https://www.michaelkorsoutlet.jp/products/a", "promo_note": "購物車再15%OFF 約¥8,500"},
+            {"url_key": "https://www.michaelkorsoutlet.jp/products/b", "promo_note": ""},
+        ]
+        session.get.return_value = get_resp
+
+        uploader = SupabaseUploader("https://demo.supabase.co", "service-secret", session=session)
+        ok = uploader.sync_promo_announcements("mk", [{"title": "線上限定品：購物車再 15% OFF"}])
+        self.assertTrue(ok)
+        call = session.post.call_args_list[0]
+        self.assertIn("jp_app_settings", call.args[0])
+        self.assertEqual(call.kwargs["params"]["on_conflict"], "key")
+        self.assertEqual(call.kwargs["json"]["key"], "outlet_promos_mk")
+        self.assertEqual(len(call.kwargs["json"]["value"]["announcements"]), 1)
+
+        notes = uploader.load_existing_promo_notes("mk")
+        self.assertEqual(notes, {"https://www.michaelkorsoutlet.jp/products/a": "購物車再15%OFF 約¥8,500"})
+
 
 if __name__ == "__main__":
     unittest.main()

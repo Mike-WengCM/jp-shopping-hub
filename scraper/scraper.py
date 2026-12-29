@@ -20,14 +20,20 @@ from models import Product, ScrapeRunResult
 from utils import (
     UrlExclusionFilter,
     canonical_url,
+    estimate_discounted_price,
+    extract_discount_pct_and_qty,
     format_jpy,
     get_logger,
+    is_extra_discount_text,
+    is_operational_notice,
     is_promo_candidate,
     load_discovered_urls,
+    normalize_fullwidth_text,
     normalize_url,
     now_taipei_str,
     parse_price_int,
     save_discovered_urls,
+    strip_html_text,
 )
 
 logger = get_logger("scraper")
@@ -231,7 +237,22 @@ def _extract_coach_image_url(prod: dict, base_url: str) -> str:
 
 COACH_API_PAGE_SIZE = 200
 BLOCKED_RESOURCE_TYPES = frozenset({"image", "font", "media"})
-PROMO_CALLOUT_KEYWORDS = ("%", "off", "割引", "クーポン", "セール", "限定")
+PROMO_CALLOUT_KEYWORDS = (
+    "%",
+    "％",
+    "off",
+    "割引",
+    "クーポン",
+    "セール",
+    "限定",
+    "点以上",
+    "まとめ買い",
+    "円引",
+    "カート",
+    "さらに",
+    "対象商品",
+)
+IGNORED_CALLOUT_LABELS = frozenset({"outlet price", "outlet price badge"})
 
 
 def _abort_heavy_resources(route) -> None:
@@ -260,14 +281,43 @@ def _norm_variant_id(raw: object) -> str:
 
 
 def _strip_html(raw: str) -> str:
-    text = re.sub(r"<[^>]+>", " ", raw or "")
-    text = html.unescape(text)
-    return " ".join(text.split()).strip()
+    return strip_html_text(raw)
 
 
-def _extract_promo_callout_text(prod: dict) -> str:
+def _extract_callout_raw_text(entry: object) -> str:
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        msg = entry.get("call-out-message")
+        if isinstance(msg, dict):
+            content = msg.get("content")
+            if isinstance(content, dict):
+                found = str(content.get("text") or content.get("spanText") or "")
+                if found:
+                    return found
+        for key in ("promoCallOut", "calloutMsg", "message", "text", "content", "label", "name"):
+            val = entry.get(key)
+            if isinstance(val, str) and val.strip():
+                return val
+            if isinstance(val, dict):
+                nested = str(val.get("text") or val.get("spanText") or "")
+                if nested.strip():
+                    return nested
+    return ""
+
+
+def _is_meaningful_promo_callout(clean: str) -> bool:
+    if not clean or is_operational_notice(clean):
+        return False
+    lower = normalize_fullwidth_text(clean).lower()
+    if lower in IGNORED_CALLOUT_LABELS:
+        return False
+    return any(kw in lower for kw in PROMO_CALLOUT_KEYWORDS)
+
+
+def _extract_promo_callout_text(prod: dict, include_order_level: bool = True) -> str:
     """Extract meaningful extra-discount callout text from Coach promo fields, ignoring generic labels."""
-    sources = []
+    sources: list[object] = []
     promo_pdp = prod.get("promoPDP")
     if isinstance(promo_pdp, dict):
         sources.extend(promo_pdp.get("promoCallOut") or [])
@@ -277,29 +327,145 @@ def _extract_promo_callout_text(prod: dict) -> str:
         if isinstance(pdata, dict):
             sources.extend(pdata.get("promoCallOutPLP") or [])
             sources.extend(pdata.get("promoCallOut") or [])
+            if include_order_level:
+                sources.extend(pdata.get("orderLevelPromoCallout") or [])
+                for pc in pdata.get("promotionalCallouts") or []:
+                    if isinstance(pc, dict):
+                        txt = _extract_callout_raw_text(pc)
+                        if txt:
+                            sources.append(txt)
     promo_plp = prod.get("promoPLP")
     if isinstance(promo_plp, list):
         sources.extend(promo_plp)
 
     for entry in sources:
-        raw_text = ""
-        if isinstance(entry, str):
-            raw_text = entry
-        elif isinstance(entry, dict):
-            msg = entry.get("call-out-message")
-            if isinstance(msg, dict):
-                content = msg.get("content")
-                if isinstance(content, dict):
-                    raw_text = str(content.get("text") or content.get("spanText") or "")
-            if not raw_text:
-                raw_text = str(entry.get("promoCallOut") or entry.get("text") or "")
+        raw_text = _extract_callout_raw_text(entry)
         clean = _strip_html(raw_text)
-        if not clean or clean.upper() == "OUTLET PRICE":
-            continue
-        lower = clean.lower()
-        if any(kw in lower for kw in PROMO_CALLOUT_KEYWORDS):
+        if _is_meaningful_promo_callout(clean):
             return clean[:60]
     return ""
+
+
+def _format_coach_callout_note(callout_text: str, sale_int: int | None) -> str:
+    """Append estimated discounted price to a percentage callout without mutating sale_price."""
+    clean = normalize_fullwidth_text(callout_text)
+    if not clean:
+        return ""
+    pct, min_qty = extract_discount_pct_and_qty(clean)
+    est = estimate_discounted_price(sale_int, discount_pct=pct)
+    if pct is not None and est is not None:
+        if min_qty >= 2:
+            prefix = f"滿{min_qty}件再{pct}%OFF"
+        else:
+            prefix = f"額外{pct}%OFF"
+        return f"{prefix} 約{format_jpy(est)}"
+    return clean[:60]
+
+
+def _extract_coach_order_level_promos_from_api(
+    page_data_root: dict,
+    base_url: str,
+) -> list[dict]:
+    """Collect sitewide/order-level extra-discount announcements from Coach /api/get-shop JSON."""
+    results: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(raw_text: object, url: str = "") -> None:
+        clean = normalize_fullwidth_text(_strip_html(str(raw_text or "")))
+        if not clean or clean in seen:
+            return
+        if not is_extra_discount_text(clean):
+            return
+        seen.add(clean)
+        pct, min_qty = extract_discount_pct_and_qty(clean)
+        results.append(
+            {
+                "title": clean[:90],
+                "raw_text": clean[:120],
+                "scope": "sitewide",
+                "discount_pct": pct,
+                "min_qty": min_qty,
+                "app_only": "アプリ" in clean or "app" in clean.lower(),
+                "code": "",
+                "ends_at": "",
+                "url": url or f"{base_url}/shop/mens/handbags",
+            }
+        )
+
+    for slot in page_data_root.get("badgingContentSlots") or []:
+        _add(_extract_callout_raw_text(slot))
+
+    page_data = page_data_root.get("pageData")
+    if isinstance(page_data, dict):
+        for prod in page_data.get("products") or []:
+            if not isinstance(prod, dict):
+                continue
+            picked = prod.get("pickedProps")
+            pdata = picked.get("promotionData") if isinstance(picked, dict) else None
+            if not isinstance(pdata, dict):
+                continue
+            for entry in pdata.get("orderLevelPromoCallout") or []:
+                _add(_extract_callout_raw_text(entry))
+    return results
+
+
+def _extract_coach_banner_announcements(page: Page, base_url: str) -> list[dict]:
+    """Inspect visible header/promo banners on the already-open Coach page for extra discounts."""
+    try:
+        candidates = page.evaluate(
+            """() => {
+                const selectors = [
+                    '[class*="promo" i]',
+                    '[class*="announcement" i]',
+                    '[class*="ticker" i]',
+                    '[class*="sitewide" i]',
+                    '[data-qa*="promo" i]',
+                    '[data-qa*="banner" i]',
+                    'header [role="banner"] a',
+                ];
+                const out = [];
+                const seen = new Set();
+                for (const sel of selectors) {
+                    for (const el of document.querySelectorAll(sel)) {
+                        const raw = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                        if (!raw || raw.length > 140 || seen.has(raw)) continue;
+                        seen.add(raw);
+                        const a = el.matches('a[href]') ? el : el.querySelector('a[href]');
+                        out.push({ text: raw, href: a ? (a.getAttribute('href') || '') : '' });
+                    }
+                }
+                return out.slice(0, 40);
+            }"""
+        )
+    except Exception:
+        return []
+
+    results: list[dict] = []
+    seen_texts: set[str] = set()
+    for row in candidates or []:
+        if not isinstance(row, dict):
+            continue
+        clean = normalize_fullwidth_text(str(row.get("text") or ""))
+        if not clean or clean in seen_texts or not is_extra_discount_text(clean):
+            continue
+        seen_texts.add(clean)
+        href = str(row.get("href") or "").strip()
+        full_url = urljoin(base_url, href) if href else f"{base_url}/shop/mens/handbags"
+        pct, min_qty = extract_discount_pct_and_qty(clean)
+        results.append(
+            {
+                "title": clean[:90],
+                "raw_text": clean[:120],
+                "scope": "sitewide",
+                "discount_pct": pct,
+                "min_qty": min_qty,
+                "app_only": "アプリ" in clean or "app" in clean.lower(),
+                "code": "",
+                "ends_at": "",
+                "url": full_url,
+            }
+        )
+    return results
 
 
 def _pick_coach_promo_pricing(prod: dict, selected_color: object) -> dict | None:
@@ -373,8 +539,16 @@ def _extract_coach_pricing(
         elif promo_pct and promo_pct > 0:
             promo_note = f"額外 {promo_pct}% OFF"
 
-    if not promo_note:
-        promo_note = _extract_promo_callout_text(prod)
+    callout_text = _extract_promo_callout_text(prod, include_order_level=True)
+    if callout_text:
+        formatted_callout = _format_coach_callout_note(callout_text, sale_int)
+        if not promo_note:
+            promo_note = formatted_callout
+        elif is_extra_discount_text(callout_text) and formatted_callout not in promo_note:
+            # Also attach conditional multi-buy callouts alongside any unconditional promo price.
+            callout_pct, callout_qty = extract_discount_pct_and_qty(callout_text)
+            if callout_qty >= 2 or (callout_pct is not None and f"{callout_pct}% OFF" not in promo_note):
+                promo_note = f"{promo_note} ｜ {formatted_callout}"
 
     return sale_int, reg_int, promo_note
 
@@ -448,6 +622,7 @@ def scrape_coach_api(
     exclusion_filter: UrlExclusionFilter | None = None,
     seen_urls: set[str] | None = None,
     page_size: int = COACH_API_PAGE_SIZE,
+    promo_announcements_out: list[dict] | None = None,
 ) -> tuple[list[Product] | None, int, bool]:
     """Fetch Coach PLP products via /api/get-shop/<path> inside the Playwright session.
 
@@ -515,6 +690,11 @@ def scrape_coach_api(
             logger.warning("  Coach API 第 %d 頁缺少 pageData，標記為抓取不完整。", page_num)
             return items, total_fetched, False
 
+        if promo_announcements_out is not None and page_num == 1:
+            promo_announcements_out.extend(
+                _extract_coach_order_level_promos_from_api(resp["data"], base_url)
+            )
+
         raw_products = page_data.get("products") or []
         total_pages = int(page_data.get("totalPages") or 1)
         total_expected = _to_price_int(page_data.get("total"))
@@ -558,6 +738,7 @@ def scrape_target(
     max_pages: int = 20,
     exclusion_filter: UrlExclusionFilter | None = None,
     seen_urls: set[str] | None = None,
+    promo_announcements_out: list[dict] | None = None,
 ) -> tuple[list[Product], int, bool]:
     """Scrape a Coach target URL (API first, DOM fallback). Returns (products, raw_fetched_count, is_complete)."""
     ex_filter = exclusion_filter or UrlExclusionFilter()
@@ -570,6 +751,7 @@ def scrape_target(
         max_pages=max_pages,
         exclusion_filter=ex_filter,
         seen_urls=seen,
+        promo_announcements_out=promo_announcements_out,
     )
     if api_items is not None:
         return api_items, api_fetched, api_complete
@@ -1177,6 +1359,9 @@ def run_scrapers_with_meta(
             logger.info("未安裝 playwright-stealth，已使用內建反偵測設定與輕量化資源過濾。")
 
         try:
+            collected_promos: list[dict] = []
+            coach_banner_checked = False
+            any_target_succeeded = False
             for target in target_list:
                 try:
                     items, fetched_count, is_complete = scrape_target(
@@ -1185,8 +1370,16 @@ def run_scrapers_with_meta(
                         scraped_at,
                         exclusion_filter=ex_filter,
                         seen_urls=seen_urls,
+                        promo_announcements_out=collected_promos,
                     )
                     result.products.extend(items)
+                    if fetched_count > 0:
+                        any_target_succeeded = True
+                    if not coach_banner_checked and "coachoutlet.com" in urlparse(page.url).netloc.lower():
+                        coach_banner_checked = True
+                        collected_promos.extend(
+                            _extract_coach_banner_announcements(page, "https://japan.coachoutlet.com")
+                        )
                     if fetched_count == 0:
                         result.empty_targets.append(target)
                     elif not is_complete:
@@ -1195,6 +1388,26 @@ def run_scrapers_with_meta(
                     logger.warning("  爬取失敗 (%s): %s", target.url, exc)
                     result.empty_targets.append(target)
                 human_delay(1.5, 2.5)
+
+            if any_target_succeeded or coach_banner_checked:
+                deduped_promos: list[dict] = []
+                seen_promo_sigs: set[tuple] = set()
+                for promo in collected_promos:
+                    sig = (
+                        promo.get("discount_pct"),
+                        int(promo.get("min_qty") or 1),
+                        str(promo.get("title") or "").strip(),
+                    )
+                    if sig in seen_promo_sigs:
+                        continue
+                    seen_promo_sigs.add(sig)
+                    deduped_promos.append(promo)
+                result.promo_announcements = deduped_promos
+                result.promo_fetch_ok = True
+                logger.info("已解析 Coach 額外活動公告：%d 則。", len(deduped_promos))
+            else:
+                result.promo_announcements = None
+                result.promo_fetch_ok = False
 
             watched_extras = scrape_watched_product_urls(
                 page,

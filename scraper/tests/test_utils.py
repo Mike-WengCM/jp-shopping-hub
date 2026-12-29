@@ -7,6 +7,9 @@ from models import Product
 from utils import (
     UrlExclusionFilter,
     canonical_url,
+    estimate_discounted_price,
+    extract_discount_pct_and_qty,
+    is_extra_discount_text,
     is_promo_candidate,
     normalize_url,
     parse_price_int,
@@ -69,6 +72,15 @@ class UtilsTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["商品名稱"], "テストバッグ")
             self.assertEqual(rows[0]["價格變動"], "首次紀錄")
+
+    def test_promo_helpers(self):
+        self.assertTrue(is_extra_discount_text("再値下げ！＜オンライン限定品＞今ならカートでさらに15%OFF"))
+        self.assertTrue(is_extra_discount_text("✨アプリ限定２点以上購入で20％OFF✨"))
+        self.assertFalse(is_extra_discount_text("【お知らせ】年末年始の発送および休業について"))
+        self.assertFalse(is_extra_discount_text("＜最大75%OFF＞WINTER SALE開催中"))
+        self.assertEqual(extract_discount_pct_and_qty("２点以上購入で20％OFF"), (20, 2))
+        self.assertEqual(estimate_discounted_price(29040, discount_pct=20), 23232)
+        self.assertEqual(estimate_discounted_price(29040, discount_pct=15), 24684)
 
 
 if __name__ == "__main__":

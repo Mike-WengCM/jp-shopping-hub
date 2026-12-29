@@ -73,3 +73,5 @@ class ScrapeRunResult:
     incomplete_targets: list[ScrapeTarget] = field(default_factory=list)
     failed_watched_keys: set[str] = field(default_factory=set)
     discovered_promos: list[dict[str, str]] = field(default_factory=list)
+    promo_announcements: list[dict] | None = None
+    promo_fetch_ok: bool = True

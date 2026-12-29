@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 from config import ScrapeTarget
 from scraper import (
     _coach_product_to_item,
+    _extract_coach_order_level_promos_from_api,
     _extract_pdp_pricing_from_scripts,
     _extract_promo_callout_text,
     _extract_vg_id_from_coach_url,
@@ -215,6 +216,32 @@ class CoachProductMappingTests(unittest.TestCase):
         self.assertEqual(fetched, 1)
         self.assertFalse(complete)
         self.assertIn("sz=200", page.evaluate.call_args_list[0].args[1])
+
+    def test_coach_order_level_multi_buy_promo_keeps_base_price(self) -> None:
+        prod = {
+            "name": "Multi Buy Bag",
+            "url": "/products/multi/M1.html?frp=M1+BLK",
+            "prices": {"currentPrice": 20000, "regularPrice": 50000},
+            "defaultColor": {"id": "BLK", "orderable": True, "url": "/products/multi/M1.html?frp=M1+BLK"},
+            "colors": [{"id": "BLK", "orderable": True}],
+            "pickedProps": {
+                "promotionData": {
+                    "orderLevelPromoCallout": ["２点以上購入でさらに２０％OFF"],
+                    "promotionalCallouts": [{"name": "Outlet price Badge"}],
+                }
+            },
+        }
+        item = _coach_product_to_item(prod, self.target, "https://japan.coachoutlet.com", "2026-12-29 21:00:00")
+        self.assertEqual(item.sale_price, 20000)
+        self.assertEqual(item.promo_note, "滿2件再20%OFF 約¥16,000")
+
+        announcements = _extract_coach_order_level_promos_from_api(
+            {"badgingContentSlots": [], "pageData": {"products": [prod]}},
+            "https://japan.coachoutlet.com",
+        )
+        self.assertEqual(len(announcements), 1)
+        self.assertEqual(announcements[0]["discount_pct"], 20)
+        self.assertEqual(announcements[0]["min_qty"], 2)
 
 
 if __name__ == "__main__":

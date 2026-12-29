@@ -458,3 +458,72 @@ class SupabaseUploader:
         finally:
             if own_session:
                 session.close()
+
+    def load_existing_promo_notes(self, brand_key: str) -> dict[str, str]:
+        """Load current promo_note values keyed by url_key (used to avoid wiping notes on transient failures)."""
+        if not self.is_configured:
+            return {}
+        brand_label = BRAND_LABELS[brand_key]
+        session = self._get_session()
+        own_session = self._session is None
+        try:
+            rows = self._fetch_brand_rows(
+                session,
+                brand_label,
+                active_only=True,
+                select="url_key,promo_note",
+            )
+            return {
+                str(r["url_key"]): str(r.get("promo_note") or "")
+                for r in rows
+                if r.get("url_key") and r.get("promo_note")
+            }
+        except Exception as exc:
+            logger.warning("載入 [%s] 既有額外折扣標籤失敗: %s", brand_label, exc)
+            return {}
+        finally:
+            if own_session:
+                session.close()
+
+    def sync_promo_announcements(
+        self,
+        brand_key: str,
+        announcements: list[dict],
+    ) -> bool:
+        """Persist brand-level extra discount announcements in jp_app_settings (no schema migration needed)."""
+        if not self.is_configured:
+            return False
+        brand_label = BRAND_LABELS[brand_key]
+        endpoint = f"{self.supabase_url}/rest/v1/jp_app_settings"
+        payload = {
+            "key": f"outlet_promos_{brand_key}",
+            "value": {
+                "brand": brand_label,
+                "brand_key": brand_key,
+                "updated_at": now_taipei().strftime("%Y-%m-%d %H:%M:%S"),
+                "announcements": list(announcements or []),
+            },
+        }
+        session = self._get_session()
+        own_session = self._session is None
+        try:
+            resp = session.post(
+                endpoint,
+                headers=self._headers(prefer="resolution=merge-duplicates,return=minimal"),
+                params={"on_conflict": "key"},
+                json=payload,
+                timeout=20,
+            )
+            resp.raise_for_status()
+            logger.info(
+                "已同步 [%s] 額外活動公告至 Supabase：%d 則。",
+                brand_label,
+                len(announcements or []),
+            )
+            return True
+        except Exception as exc:
+            logger.warning("同步 [%s] 額外活動公告失敗: %s", brand_label, exc)
+            return False
+        finally:
+            if own_session:
+                session.close()

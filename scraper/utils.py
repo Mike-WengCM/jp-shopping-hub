@@ -1,6 +1,7 @@
 """Shared utilities: logging, Taipei timezone, URL normalization, exclusion filtering, and atomic I/O."""
 
 import csv
+import html
 import io
 import json
 import logging
@@ -150,6 +151,98 @@ def parse_price_int(price_text: str) -> int | None:
     """Extract numeric integer value from a formatted price string like '¥21,120'."""
     digits = re.sub(r"[^\d]", "", price_text or "")
     return int(digits) if digits else None
+
+
+_FULLWIDTH_PROMO_TRANS = str.maketrans("０１２３４５６７８９％＋", "0123456789%+")
+_OPERATIONAL_NOTICE_KEYWORDS: tuple[str, ...] = (
+    "年末年始",
+    "休業",
+    "発送",
+    "配送遅延",
+    "メンテナンス",
+    "重要なお知らせ",
+    "システム",
+    "お詫び",
+    "カスタマーサービス",
+)
+_EXTRA_DISCOUNT_KEYWORDS: tuple[str, ...] = (
+    "さらに",
+    "カートで",
+    "カート内",
+    "点以上",
+    "まとめ買い",
+    "クーポン",
+    "アプリ限定",
+    "円引き",
+    "buy 2",
+    "buy2",
+    "extra",
+    "code",
+)
+
+
+def normalize_fullwidth_text(text: str) -> str:
+    """Convert full-width digits, %, and + signs to ASCII and collapse whitespace."""
+    return " ".join((text or "").translate(_FULLWIDTH_PROMO_TRANS).split()).strip()
+
+
+def strip_html_text(raw: str) -> str:
+    """Strip HTML tags, unescape entities, and normalize whitespace."""
+    cleaned = re.sub(r"<[^>]+>", " ", raw or "")
+    cleaned = html.unescape(cleaned)
+    return " ".join(cleaned.split()).strip()
+
+
+def is_operational_notice(text: str) -> bool:
+    """Return True for holiday/shipping/maintenance notices that are not promotions."""
+    return any(kw in (text or "") for kw in _OPERATIONAL_NOTICE_KEYWORDS)
+
+
+def is_extra_discount_text(text: str) -> bool:
+    """Return True when promo text looks like an extra/checkout/multi-buy discount."""
+    norm = normalize_fullwidth_text(text)
+    if not norm or is_operational_notice(norm):
+        return False
+    lower = norm.lower()
+    has_discount_word = any(kw in lower for kw in _EXTRA_DISCOUNT_KEYWORDS)
+    has_pct_or_off = bool(re.search(r"\d+\s*%\s*off|off\s*\d+\s*%", lower))
+    return has_discount_word and (has_pct_or_off or "割引" in norm or "円引" in norm or "点以上" in norm)
+
+
+def extract_discount_pct_and_qty(text: str) -> tuple[int | None, int]:
+    """Parse (discount_pct_or_none, min_qty) from promo text (supports full-width Japanese)."""
+    norm = normalize_fullwidth_text(text)
+    pct_match = re.search(r"(\d{1,2})\s*%\s*(?:off|OFF|割引)?", norm, flags=re.IGNORECASE)
+    pct = int(pct_match.group(1)) if pct_match and 0 < int(pct_match.group(1)) < 90 else None
+    qty_match = re.search(r"(\d+)\s*点以上", norm)
+    if not qty_match:
+        qty_match = re.search(r"\bbuy\s*(\d+)\b", norm, flags=re.IGNORECASE)
+    min_qty = int(qty_match.group(1)) if qty_match and int(qty_match.group(1)) >= 1 else 1
+    return pct, min_qty
+
+
+def estimate_discounted_price(price: int | None, discount_pct: int | None = None, fixed_amount: int | None = None) -> int | None:
+    """Compute estimated post-discount JPY price without mutating the base sale_price."""
+    if price is None or price <= 0:
+        return None
+    if discount_pct is not None and 0 < discount_pct < 100:
+        return max(0, int(round(price * (100 - discount_pct) / 100)))
+    if fixed_amount is not None and fixed_amount > 0:
+        return max(0, int(price - fixed_amount))
+    return None
+
+
+def parse_iso_utc(raw: object) -> datetime | None:
+    """Parse an ISO-8601 timestamp string into a UTC-aware datetime, or None."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
 
 
 def normalize_url(url: str) -> str:

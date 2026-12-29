@@ -28,7 +28,7 @@ from notifier import (
 from price_tracker import PriceDiffReport, compare_and_update_prices
 from sheets_uploader import GoogleSheetsClient
 from supabase_uploader import SupabaseUploader
-from utils import get_logger, now_taipei, now_taipei_str, save_to_csv, setup_logging
+from utils import canonical_url, get_logger, now_taipei, now_taipei_str, save_to_csv, setup_logging
 
 logger = get_logger("main")
 
@@ -137,6 +137,19 @@ def run_job(
             send_discord_notification([], empty_report, **kwargs)
         return True
 
+    # If homepage/banner promo fetch failed transiently, keep existing promo_note values instead of wiping them.
+    if not result.promo_fetch_ok and uploader.is_configured:
+        prev_promos = uploader.load_existing_promo_notes(brand_key)
+        restored = 0
+        for item in products:
+            if not item.promo_note:
+                prev_note = prev_promos.get(canonical_url(item.url), "")
+                if prev_note:
+                    item.promo_note = prev_note
+                    restored += 1
+        if restored:
+            logger.info("%s 已保留 %d 件商品既有的額外折扣標籤（活動來源暫時無法讀取）。", label, restored)
+
     # Prefer Supabase as the single source of truth for price history; fall back to local JSON only if unavailable.
     sb_history = uploader.load_price_history(brand_key) if uploader.is_configured else None
     using_sb_history = sb_history is not None
@@ -163,6 +176,8 @@ def run_job(
             incomplete_targets=result.incomplete_targets,
             failed_watched_keys=result.failed_watched_keys,
         )
+        if result.promo_announcements is not None:
+            uploader.sync_promo_announcements(brand_key, result.promo_announcements)
     except Exception as exc:
         supabase_ok = False
         logger.warning("%s Supabase 同步失敗（不影響試算表與通知）: %s", label, exc)

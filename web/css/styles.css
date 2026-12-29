@@ -1053,6 +1053,17 @@ a.btn:focus-visible {
   font-size: var(--text-sm);
   text-align: center;
   padding: 6px;
+  white-space: pre-line;
+  line-height: 1.45;
+}
+
+.thumb-placeholder.is-retryable {
+  cursor: pointer;
+  transition: color 150ms ease-out;
+}
+
+.thumb-placeholder.is-retryable:hover {
+  color: var(--accent);
 }
 
 .item-body {
@@ -1477,17 +1488,123 @@ a.btn:focus-visible {
   white-space: nowrap;
 }
 
-.outlet-promo-badge {
+.outlet-promo-banner {
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: var(--danger-tint);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.outlet-promo-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.outlet-promo-banner-title {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--danger);
+}
+
+.outlet-promo-banner-hint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.outlet-promo-banner-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.outlet-promo-banner-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--text-main);
+}
+
+.outlet-promo-brand-pill {
   display: inline-flex;
   align-items: center;
-  align-self: flex-start;
-  padding: 2px 7px;
+  flex-shrink: 0;
+  margin-top: 2px;
+  padding: 1px 7px;
   border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border: 1px solid var(--danger-border);
+  white-space: nowrap;
+}
+
+.outlet-promo-banner-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.outlet-promo-banner-text {
+  font-weight: 600;
+}
+
+.outlet-promo-banner-end {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.outlet-promo-banner-link {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--danger);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.outlet-promo-banner-link:hover {
+  text-decoration: underline;
+}
+
+.outlet-promo-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.outlet-promo-badge {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1px 5px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 8px;
   font-size: 0.75rem;
   font-weight: 700;
-  background: var(--danger-tint, rgba(220, 38, 38, 0.1));
+  line-height: 1.3;
+  background: var(--danger-tint);
   color: var(--danger);
-  border: 1px solid var(--danger-border, rgba(220, 38, 38, 0.28));
+  border: 1px solid var(--danger-border);
+  white-space: normal;
+  word-break: break-word;
+}
+
+.outlet-promo-badge .promo-est {
   white-space: nowrap;
 }
 
